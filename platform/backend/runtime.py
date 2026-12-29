@@ -1,7 +1,8 @@
 """Local versioned numeric services and the isolated script client."""
-import socket,json,math,threading,re,http.client,urllib.parse,sys
+import os,socket,json,math,threading,re,http.client,urllib.parse,sys
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+RUNTIME_PORT=int(os.getenv('OBSERVE_RUNTIME_PORT','13142'))
 _numeric_dir=Path(__file__).resolve().parents[2]/'helpers'/'numeric'
 if _numeric_dir.is_dir() and str(_numeric_dir) not in sys.path:sys.path.insert(0,str(_numeric_dir))
 import numeric
@@ -39,7 +40,7 @@ def init(app,serve):
      except Exception:return self.send_error(503)
      self.send_response(200);self.send_header('Content-Type','application/json')
      self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
-  httpd=ThreadingHTTPServer(('127.0.0.1',13142),Handler)
+  httpd=ThreadingHTTPServer(('127.0.0.1',RUNTIME_PORT),Handler)
   threading.Thread(target=httpd.serve_forever,daemon=True).start()
 def active(i):
  return q('select a.* from services s join artifacts a on a.flow=s.flow and s.active=a.v where s.flow=?',i).fetchone()
@@ -50,7 +51,7 @@ def deploy(r,s):
  q('insert or ignore into artifacts values(?,?,?,?,?)',i,v,s['source'],s['probe'],s['expected'])
  q('insert or replace into services values(?,?,?,?,?)',i,v,old['active'] if old else None,r['id'],now())
 def probe(i,v):
- c=http.client.HTTPConnection('127.0.0.1',13142,timeout=5)
+ c=http.client.HTTPConnection('127.0.0.1',RUNTIME_PORT,timeout=5)
  try:
   c.request('GET','/compute/'+str(i)+'/health');res=c.getresponse()
   if res.status!=200:raise ValueError()
