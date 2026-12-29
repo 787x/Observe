@@ -14,6 +14,7 @@
 | 模块 | 文档 | 适用场景 |
 |---|---|---|
 | SSH 设备管理 | [SSH 设备管理](guides/devices.md) | 添加 Linux / OpenWrt 设备、校验主机指纹、分组、间隔、阈值与退役 |
+| 开关机与告警静默 | [设备开关机与告警静默](guides/power-schedule.md) | 按星期/多时段计划关机、按需开机、前后宽限期与可配置静默范围 |
 | 接口、数据表与文件 | [接口与业务数据](guides/api-storage.md) | API Key / OAuth 2.0 / 设备令牌 / HMAC 认证、自定义只读接口、可视化数据表与文件存储 |
 | 事件通知与心跳 | [事件、通知和心跳](guides/events.md) | GitHub Webhook 验签订阅、站内与邮件通知队列、HTTPS 心跳上报 |
 | 执行中心 | [执行中心](guides/execution-center.md) | 本机、SSH 与受管 Agent 节点只读巡检、并发与重试控制 |
@@ -29,7 +30,7 @@
 
 | 目录 | 职责 |
 |---|---|
-| `collector/` | V1 采集、告警与日报引擎（`observe.py`、`fleet.py`、`ddns.py`、`mail.py`、`node.sh`、`probe.sh`） |
+| `collector/` | V1 采集、告警与日报引擎（`observe.py`、`fleet.py`、`schedule.py`、`ddns.py`、`mail.py`、`node.sh`、`probe.sh`） |
 | `platform/backend/` | V2 综合运维平台后端（Flask / Gunicorn，提供统一首页、API、数据表、事件、执行中心、工作流、MCP 等） |
 | `platform/frontend/` | V2 前端应用（Vue 3 + Vite） |
 | `helpers/` | 特权与隔离助手（`svcctl` 服务控制、`numeric` 沙箱计算、`runner` 远端代理、`nas-store` 受限对象存储命令） |
