@@ -64,6 +64,7 @@ def test_validate_schedule_defaults_and_normalization():
     {'mode': 'scheduled', 'grace_after': 181, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
     {'mode': 'scheduled', 'window_action': 'invalid', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
     {'mode': 'scheduled', 'probe_interval': 30, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'clear_active_on_window': 'false', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
     {'mode': 'scheduled', 'suppress': {'offline': 'yes'}, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
     {'mode': 'scheduled', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}] * 15},
     {'mode': 'scheduled', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00', 'label': 'line1\nline2'}]},
@@ -361,13 +362,35 @@ def test_collector_api_power_states(monkeypatch, tmp_path):
             'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
             'schedule': sched_mod.default_schedule(),
         })
+        fleet.save({
+            'id': 'probe1', 'name': '探测机', 'user': 'u', 'host': '10.0.0.14', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.validate_schedule({
+                'mode': 'scheduled',
+                'window_action': 'probe',
+                'probe_interval': 300,
+                'windows': [{'days': [1, 2, 3, 4, 5, 6, 7], 'start': '00:00', 'end': '06:00', 'label': '深夜探测'}],
+            }),
+        })
+        fleet.save({
+            'id': 'nosup1', 'name': '不静默机', 'user': 'u', 'host': '10.0.0.15', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.validate_schedule({
+                'mode': 'scheduled',
+                'windows': [{'days': [1, 2, 3, 4, 5, 6, 7], 'start': '00:00', 'end': '06:00'}],
+                'suppress': {'offline': False, 'heartbeat': True, 'ddns': True, 'links': True, 'home_todo': True},
+            }),
+        })
         with contextlib.closing(observe.db()) as c:
             c.execute('insert or replace into samples values(?,?,?)', (int(t_window), 'ecs', json.dumps({'ok': True, 't': int(t_window)})))
+            # probe1 responded 200s ago (> 150s normal threshold, < 630s probe threshold)
+            c.execute('insert or replace into samples values(?,?,?)', (int(t_window) - 200, 'probe1', json.dumps({'ok': True, 't': int(t_window) - 200})))
             c.commit()
 
         payload = json.loads(observe.api().decode('utf-8'))['data']
         assert payload['ecs']['power_state'] == 'online'
         assert payload['ecs']['scheduled_off'] is False
+        assert payload['ecs']['effective_interval'] == 60
         assert payload['sched1']['power_state'] == 'scheduled_off'
         assert payload['sched1']['scheduled_off'] is True
         assert payload['sched1']['schedule_label'] == '深夜关机'
@@ -376,6 +399,11 @@ def test_collector_api_power_states(monkeypatch, tmp_path):
         assert payload['paused1']['power_state'] == 'paused'
         assert payload['down1']['power_state'] == 'offline'
         assert payload['down1']['scheduled_off'] is False
+        assert payload['probe1']['effective_interval'] == 300
+        assert payload['probe1']['power_state'] == 'online'
+        assert payload['probe1']['scheduled_off'] is False
+        assert payload['nosup1']['power_state'] == 'offline'
+        assert payload['nosup1']['scheduled_off'] is False
         if hasattr(observe, 'c'):
             observe.c.close()
 
@@ -384,16 +412,36 @@ def test_endpoints_snapshot_exposes_scheduled_off():
     if BACKEND_DIR not in sys.path:
         sys.path.insert(0, BACKEND_DIR)
     import endpoints
+    import time
+    now = int(time.time())
     snap = endpoints.snapshot(
-        {'data': {'nas1': {'ok': False, 'enabled': True, 't': 100, 'scheduled_off': True}}, 'links': {}},
+        {
+            'data': {
+                'nas1': {'ok': False, 'enabled': True, 't': 100, 'scheduled_off': True},
+                'probe1': {'ok': True, 'enabled': True, 't': now - 200, 'interval': 60, 'effective_interval': 300, 'scheduled_off': False},
+            },
+            'links': {},
+        },
         None,
     )
     assert 'scheduled_off' in endpoints.FIELDS['devices']
-    assert snap['devices'][0]['scheduled_off'] is True
-    assert snap['devices'][0]['online'] is False
+    by_id = {item['id']: item for item in snap['devices']}
+    assert by_id['nas1']['scheduled_off'] is True
+    assert by_id['nas1']['online'] is False
+    assert by_id['probe1']['missing'] is False
+    assert by_id['probe1']['online'] is True
+
+
+def test_collector_index_contains_schedule_ui():
+    index_html = (ROOT / 'collector' / 'index.html').read_text(encoding='utf-8')
+    for token in ('schedDefault', 'syncSchedUI', 'deviceTag', 'clear_active_on_window', 'effective_interval'):
+        assert token in index_html
 
 
 def test_built_frontend_contains_schedule_ui():
-    monitor_js = (ROOT / 'platform' / 'frontend' / 'dist' / 'monitor.js').read_text(encoding='utf-8')
-    for token in ('schedDefault', 'syncSchedUI', 'deviceTag', 'clear_active_on_window'):
+    monitor_path = ROOT / 'platform' / 'frontend' / 'dist' / 'monitor.js'
+    if not monitor_path.is_file():
+        pytest.skip('frontend dist/monitor.js not built in clean checkout')
+    monitor_js = monitor_path.read_text(encoding='utf-8')
+    for token in ('schedDefault', 'syncSchedUI', 'deviceTag', 'clear_active_on_window', 'effective_interval'):
         assert token in monitor_js

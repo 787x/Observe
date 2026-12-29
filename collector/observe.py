@@ -299,10 +299,11 @@ def api():
    row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
    d=json.loads(row[0]) if row else dict(ok=False,t=0)
    win=schedule.evaluate_window(item,now)
-   fresh=bool(item['enabled'] and d.get('ok') and (now-d.get('t',0))<max(150,item['interval']*2+30))
+   eff_interval=win['probe_interval'] if win['mode']=='scheduled' and win['in_window'] and win['window_action']=='probe' else item['interval']
+   fresh=bool(item['enabled'] and d.get('ok') and (now-d.get('t',0))<max(150,eff_interval*2+30))
    scheduled_off=bool(item['enabled'] and not fresh and win['active_off'] and win['suppress']['offline'])
-   power_state='paused' if not item['enabled'] else 'online' if fresh else ('scheduled_off' if win['mode']=='scheduled' and win['active_off'] else 'on_demand_off' if win['mode']=='on_demand' else 'offline')
-   d.update(name=item['name'],ip=item['host'] or cfg_env.PRIVATE_IP or '127.0.0.1',active=state.get(k,{}).get('active',[]) if item['enabled'] else [],enabled=item['enabled'],interval=item['interval'],group=item['group'],schedule=schedule.normalize_schedule(item),scheduled_off=scheduled_off,schedule_active=win['active_off'],schedule_mode=win['mode'],schedule_label=win['label'],suppress=win['suppress'],power_state=power_state)
+   power_state='paused' if not item['enabled'] else 'online' if fresh else ('scheduled_off' if scheduled_off and win['mode']=='scheduled' else 'on_demand_off' if scheduled_off and win['mode']=='on_demand' else 'offline')
+   d.update(name=item['name'],ip=item['host'] or cfg_env.PRIVATE_IP or '127.0.0.1',active=state.get(k,{}).get('active',[]) if item['enabled'] else [],enabled=item['enabled'],interval=item['interval'],effective_interval=eff_interval,group=item['group'],schedule=schedule.normalize_schedule(item),scheduled_off=scheduled_off,schedule_active=win['active_off'],schedule_mode=win['mode'],schedule_label=win['label'],suppress=win['suppress'],power_state=power_state)
    d['hist']=list(c.execute("select t,json_extract(data,'$.busy'),json_extract(data,'$.ram'),json_extract(data,'$.rx'),json_extract(data,'$.tx') from samples where t>? and k=? order by t",(time.time()-21600,k)))
    data[k]=d
   hb={k:[t,ip] for k,t,ip in c.execute('select k,t,ip from heartbeats')}

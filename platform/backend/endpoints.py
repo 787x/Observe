@@ -66,7 +66,8 @@ def snapshot(a,cfg):
  out={'devices':[],'links':[]}
  for k,d in a['data'].items():
   if cfg is not None and k not in cfg['devices']:continue
-  missing=not d.get('ok') or not d.get('t') or time.time()-d['t']>=max(150,d.get('interval',60)*2+30)
+  step=d.get('effective_interval') or d.get('interval',60)
+  missing=not d.get('ok') or not d.get('t') or time.time()-d['t']>=max(150,step*2+30)
   out['devices'].append(dict(id=k,missing=bool(missing),paused=not d.get('enabled'),scheduled_off=bool(d.get('scheduled_off')),online=bool(not missing and d.get('enabled')),sample=d.get('t'),cpu=d.get('busy'),ram=d.get('ram'),disk=d.get('used'),temperature=d.get('hot'),rx=d.get('rx'),tx=d.get('tx')))
  for k,d in a.get('links',{}).items():
   if cfg is None or k in cfg['links']:out['links'].append(dict(id=k,**{field:d.get(field) for field in FIELDS['links'][1:]}))

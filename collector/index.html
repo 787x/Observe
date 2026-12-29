@@ -15,7 +15,7 @@ const pages=['运行总览','存储健康','无线终端','链路质量','月度
 $('#brand').innerHTML=icon(3)+'Observe'
 $('footer').innerHTML=''
 let A,D,tab=0,device='ecs',month='',site='all',search='',range=30
-const tag=(t,c='')=>'<span class="tag '+c+'">'+E(t)+'</span>',pair=(a,b)=>'<div class="pair"><small>'+a+'</small><b>'+b+'</b></div>',row=(a,b)=>'<div class="row">'+a+b+'</div>',box=s=>'<div class="box">'+s+'</div>',grid=(s,c='')=>'<div class="grid '+c+'">'+s+'</div>',art=(title,s,extra='')=>'<article>'+row('<h2>'+title+'</h2>',extra)+s+'</article>',table=(headers,rows)=>'<div class="scroll"><table><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(rows.length?'':'<p class="foot">暂无记录</p>'),dt=t=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—',num=(x,u='')=>x==null?'—':Number(x.toFixed(1))+u,bytes=n=>{if(n==null)return '—';let i=0;while(n>=1000&&i<4){n/=1000;i++}return Number(n.toFixed(2))+' '+['B','KB','MB','GB','TB'][i]},speed=n=>n==null?'—':bytes(n)+'/s',bar=(n,col)=>'<div class="track"><i style="width:'+Math.min(n||0,100)+'%;background:'+col+'"></i></div>',metric=(a,b,c='')=>'<div><small>'+a+'</small><div class="big '+c+'">'+b+'</div></div>',online=d=>d?.ok&&d.enabled&&Date.now()/1000-d.t<Math.max(150,d.interval*2+30)
+const tag=(t,c='')=>'<span class="tag '+c+'">'+E(t)+'</span>',pair=(a,b)=>'<div class="pair"><small>'+a+'</small><b>'+b+'</b></div>',row=(a,b)=>'<div class="row">'+a+b+'</div>',box=s=>'<div class="box">'+s+'</div>',grid=(s,c='')=>'<div class="grid '+c+'">'+s+'</div>',art=(title,s,extra='')=>'<article>'+row('<h2>'+title+'</h2>',extra)+s+'</article>',table=(headers,rows)=>'<div class="scroll"><table><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(rows.length?'':'<p class="foot">暂无记录</p>'),dt=t=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—',num=(x,u='')=>x==null?'—':Number(x.toFixed(1))+u,bytes=n=>{if(n==null)return '—';let i=0;while(n>=1000&&i<4){n/=1000;i++}return Number(n.toFixed(2))+' '+['B','KB','MB','GB','TB'][i]},speed=n=>n==null?'—':bytes(n)+'/s',bar=(n,col)=>'<div class="track"><i style="width:'+Math.min(n||0,100)+'%;background:'+col+'"></i></div>',metric=(a,b,c='')=>'<div><small>'+a+'</small><div class="big '+c+'">'+b+'</div></div>',online=d=>d?.ok&&d.enabled&&Date.now()/1000-d.t<Math.max(150,(d.effective_interval||d.interval)*2+30)
 function hbText(k){let h=A.hb?.[k];if(!h)return '';let sec=Math.max(0,Math.round(Date.now()/1000-h[0]));if(sec<180)return pair('公网心跳',tag(sec+' 秒前'));if(D[k]?.schedule_active&&D[k]?.suppress?.heartbeat)return pair('公网心跳',tag('计划静默','muted'));return pair('公网心跳',tag('超时 '+Math.floor(sec/60)+' 分钟','warn'))}
 function syncThemeBtn(){const dark=document.documentElement.dataset.theme==='dark';$('#themeBtn').textContent=dark?'☀ 浅色':'🌙 深色'}
 function toggleTheme(){const dark=document.documentElement.dataset.theme!=='dark';if(dark)document.documentElement.dataset.theme='dark';else delete document.documentElement.dataset.theme;localStorage.setItem('observe_theme',dark?'dark':'light');syncThemeBtn()}
@@ -44,6 +44,7 @@ function deviceTag(d,forManage=false){
  if(!d)return tag('等待采集','muted')
  if(!d.enabled)return tag(forManage?'已暂停':'暂停','muted')
  if(online(d))return d.active?.length?tag('告警','warn'):tag(forManage?'运行中':'在线')
+ if(d.active?.length)return tag('告警','warn')
  if(d.power_state==='scheduled_off'||(d.scheduled_off&&d.schedule_mode==='scheduled'))return tag('计划关机','muted')
  if(d.power_state==='on_demand_off'||(d.scheduled_off&&d.schedule_mode==='on_demand'))return tag('按需离线','muted')
  return tag(forManage?'等待采集':'离线',forManage?'muted':'warn')
@@ -71,9 +72,15 @@ function syncSchedUI(){
  let mode=$('#schedMode')?.value||'always_on'
  let panel=$('#schedPanel'),winBox=$('#schedWinBox'),probeBox=$('#schedProbeBox')
  if(panel)panel.hidden=mode==='always_on'
- if(winBox)winBox.hidden=mode!=='scheduled'
  if(mode==='scheduled'&&$('#schedWins')&&!$('#schedWins').children.length)addSchedWin()
- if(probeBox)probeBox.hidden=($('#schedAction')?.value||'skip')!=='probe'
+ if(winBox){
+  winBox.hidden=mode!=='scheduled'
+  winBox.querySelectorAll('input,select').forEach(el=>{el.disabled=winBox.hidden})
+ }
+ if(probeBox){
+  probeBox.hidden=($('#schedAction')?.value||'skip')!=='probe'
+  probeBox.querySelectorAll('input').forEach(el=>{el.disabled=Boolean(winBox?.hidden)||probeBox.hidden})
+ }
 }
 function editDevice(k){
 let x=A.devices[k]||{name:'',group:groupFilter||'默认',host:'',user:'',port:22,interval:60,limits:{},schedule:schedDefault()}

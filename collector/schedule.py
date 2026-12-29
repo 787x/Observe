@@ -94,7 +94,9 @@ def validate_schedule(raw):
     if window_action not in VALID_ACTIONS:
         raise ValueError('不支持的窗口内采集策略')
     probe_interval = _to_int(raw.get('probe_interval', base['probe_interval']), 60, 86400, '窗口探测间隔为 60 至 86400 秒')
-    clear_active = bool(raw.get('clear_active_on_window', base['clear_active_on_window']))
+    clear_active = raw.get('clear_active_on_window', base['clear_active_on_window'])
+    if not isinstance(clear_active, bool):
+        raise ValueError('自动静默已触发告警开关必须为布尔值')
 
     raw_suppress = raw.get('suppress')
     if raw_suppress is None:
