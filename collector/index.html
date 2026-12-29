@@ -296,9 +296,10 @@ if(tab===2){$('#query').value=search;$('#site').value=site}
 if(tab===6&&admin)form()
 }
 async function loadData(){try{let r=await fetch('/data');if(!r.ok)throw Error();A=await r.json();D=A.data
-let n=Object.values(D).filter(online).length
+let expected=Object.values(D).filter(d=>d.enabled&&!d.scheduled_off)
+let n=expected.filter(online).length
 $('#stamp').textContent='最近采集 '+dt(Math.max(...Object.values(D).map(d=>d.t)))
-$('#live').innerHTML=tag(n+' / '+Object.keys(D).length+' 在线',n===Object.keys(D).length?'':'warn')
+$('#live').innerHTML=tag(n+' / '+expected.length+' 在线',n===expected.length?'':'warn')
 $('#message').textContent=''
 if(!$('#form input')&&!$('#preview article')&&!['query','newMac','newMacName'].includes(document.activeElement?.id))render()
 }catch(e){console.error(e);$('#message').textContent='刷新失败，请检查连接。'}}

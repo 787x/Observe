@@ -111,6 +111,16 @@ def test_evaluate_window_fullday_and_grace_crossing_midnight():
     assert r['active_off'] and r['in_grace']
 
 
+def test_grace_after_reaches_third_calendar_day():
+    sched = {
+        'mode': 'scheduled', 'grace_after': 90,
+        'windows': [{'days': [1], 'start': '23:45', 'end': '23:30'}],
+    }
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 30, 0, 5))
+    assert r['active_off'] and r['in_grace'] and not r['in_window']
+    assert not sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 30, 1, 0))['active_off']
+
+
 def test_evaluate_window_on_demand_and_utc_timezone():
     sched = sched_mod.validate_schedule({'mode': 'on_demand'})
     r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 12, 0))
@@ -406,6 +416,41 @@ def test_collector_api_power_states(monkeypatch, tmp_path):
         assert payload['nosup1']['scheduled_off'] is False
         if hasattr(observe, 'c'):
             observe.c.close()
+
+
+def test_probe_window_does_not_revive_stale_or_failed_samples(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs'].update(interval=60, schedule={
+            'mode': 'scheduled', 'window_action': 'probe', 'probe_interval': 300,
+            'windows': [{'days': [1], 'start': '23:00', 'end': '07:00'}],
+        })
+        now = int(_ts_shanghai(2026, 12, 28, 23, 0))
+        monkeypatch.setattr(observe.time, 'time', lambda: now)
+
+        def status():
+            return json.loads(observe.api())['data']['ecs']
+
+        good = dict(ok=True, disk={}, raid=[], container=[])
+        observe.tick([('ecs', dict(good, t=now - 240))])
+        assert status()['power_state'] == 'scheduled_off'
+        observe.tick([('ecs', dict(good, t=now))])
+        now += 300
+        assert status()['power_state'] == 'online'
+        observe.tick([('ecs', dict(ok=False, t=now))])
+        failed = status()
+        assert not failed['ok'] and failed['scheduled_off'] and failed['t'] == now
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute("select count(*) from samples where k='ecs'").fetchone()[0] == 2
+            saved = json.loads(c.execute("select data from state where k='ecs'").fetchone()[0])
+            assert saved['silent_failure'] == now
+        now += 300
+        observe.tick([('ecs', dict(good, t=now))])
+        assert status()['power_state'] == 'online'
+        assert 'silent_failure' not in observe.state['ecs']
+        observe.c.close()
 
 
 def test_endpoints_snapshot_exposes_scheduled_off():

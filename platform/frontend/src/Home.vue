@@ -132,7 +132,7 @@ const todos=computed(()=>{
  const items=[]
  const now=Date.now()/1000
  for(const [k,d] of hosts.value){
-  const silentTodo=isScheduledOff(d)&&d.suppress?.home_todo!==false
+  const silentTodo=d.schedule_active&&d.suppress?.home_todo!==false
   if(d.enabled&&!props.up(d)&&!silentTodo)items.push({level:'red',title:`设备离线：${d.name}`,detail:`上次采样 ${fmt(d.t)}`,hash:'#overview'})
   else if(d.active?.length)items.push({level:'amber',title:`监控告警：${d.name}`,detail:`${d.active.length} 项活动告警`,hash:'#events'})
  }

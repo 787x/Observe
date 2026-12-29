@@ -199,7 +199,8 @@ def evaluate_window(device_or_sched, ts=None):
         sh, sm = _parse_hm(w['start'])
         eh, em = _parse_hm(w['end'])
         desc = w['label'] or f"{w['start']}–{w['end']}"
-        for offset in (-1, 0, 1):
+        # A window ending late the next day can extend into a third date.
+        for offset in (-2, -1, 0, 1):
             anchor = dt.date() + timedelta(days=offset)
             if anchor.isoweekday() not in w['days']:
                 continue
@@ -207,6 +208,7 @@ def evaluate_window(device_or_sched, ts=None):
             end_date = anchor if (eh, em) > (sh, sm) else anchor + timedelta(days=1)
             w_end = datetime(end_date.year, end_date.month, end_date.day, eh, em, tzinfo=tz)
             if w_start <= dt < w_end:
+                result['window_start'] = w_start.timestamp()
                 result['active_off'] = True
                 result['in_window'] = True
                 result['in_grace'] = False

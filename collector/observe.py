@@ -131,6 +131,9 @@ def evaluate(c,k,d,cfg):
  suppress_ddns=win['active_off'] and sup['ddns']
  suppress_links=win['active_off'] and sup['links']
  st=state.setdefault(k,{'counts':{},'active':[]})
+ # Keep the latest failed attempt visible without counting it in reports.
+ if suppress_offline and not d['ok']:st['silent_failure']=d['t']
+ else:st.pop('silent_failure',None)
  bad={}
  hb_row=c.execute('select t,ip from heartbeats where k=?',(k,)).fetchone()
  hb_limit=max(180,cfg['offline_checks']*60+30)
@@ -298,8 +301,12 @@ def api():
    if item['archived']:continue
    row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
    d=json.loads(row[0]) if row else dict(ok=False,t=0)
+   failed=state.get(k,{}).get('silent_failure')
+   if failed is not None and failed>=d['t']:d=dict(ok=False,t=failed)
    win=schedule.evaluate_window(item,now)
-   eff_interval=win['probe_interval'] if win['mode']=='scheduled' and win['in_window'] and win['window_action']=='probe' else item['interval']
+   # Only a sample from this window may use its longer freshness period.
+   probing=win['in_window'] and win['window_action']=='probe' and d['t']>=win['window_start']
+   eff_interval=win['probe_interval'] if probing else item['interval']
    fresh=bool(item['enabled'] and d.get('ok') and (now-d.get('t',0))<max(150,eff_interval*2+30))
    scheduled_off=bool(item['enabled'] and not fresh and win['active_off'] and win['suppress']['offline'])
    power_state='paused' if not item['enabled'] else 'online' if fresh else ('scheduled_off' if scheduled_off and win['mode']=='scheduled' else 'on_demand_off' if scheduled_off and win['mode']=='on_demand' else 'offline')
