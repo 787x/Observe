@@ -1,6 +1,6 @@
 # SSH 设备管理
 
-[文档索引](README.md) · [安装与恢复](deployment.md) · [运维手册](operations.md)
+[文档索引](../README.md) · [安装与恢复](../deployment/deployment.md) · [运维手册](../deployment/operations.md)
 
 ## 接入一台 Linux 或 OpenWrt 设备
 

@@ -1,6 +1,6 @@
 # MCP 工具平台
 
-[文档索引](README.md) · [接口与业务数据](api-storage.md) · [工作流手册](workflows.md)
+[文档索引](../README.md) · [接口与业务数据](api-storage.md) · [工作流手册](workflows.md)
 
 在平台导航中进入 **MCP 工具**（`#mcp`）。
 
@@ -44,6 +44,6 @@ curl -fsS -X POST "https://observe.example.org/mcp" \
 
 ## 维护、验证与回退
 
-- 后端实现位于 [mcp_gateway.py](../platform/backend/mcp_gateway.py)，前端界面位于 [Mcp.vue](../platform/frontend/src/Mcp.vue)，实例与审计日志存放在 `platform.db`。
-- 隔离单元测试位于 [test_mcp.py](../tests/unit/test_mcp.py)，可执行 `python3 -m pytest tests/unit/test_mcp.py`。
+- 后端实现位于 [mcp_gateway.py](../../platform/backend/mcp_gateway.py)，前端界面位于 [Mcp.vue](../../platform/frontend/src/Mcp.vue)，实例与审计日志存放在 `platform.db`。
+- 隔离单元测试位于 [test_mcp.py](../../tests/unit/test_mcp.py)，可执行 `python3 -m pytest tests/unit/test_mcp.py`。
 - **紧急回退**：在「MCP 工具」页直接停用实例或撤销应用密钥即可立即阻断 MCP 访问，且不影响业务 REST 接口（`/api/v1/...`）与监控采集。整版回退请使用 `sudo bash deploy/install.sh --rollback`。

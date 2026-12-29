@@ -1,6 +1,6 @@
 # 执行中心
 
-[文档索引](README.md) · [安装与恢复](deployment.md) · [工作流手册](workflows.md)
+[文档索引](../README.md) · [安装与恢复](../deployment/deployment.md) · [工作流手册](workflows.md)
 
 在平台导航中进入 **执行中心**（`#execution`）。
 
@@ -16,7 +16,7 @@
 
 | 节点类型 | 连接方式 | 执行约束 |
 |---|---|---|
-| 本机节点（`ecs`） | 平台低权限系统账号本机调用 | [inspect.sh](../helpers/runner/inspect.sh) |
+| 本机节点（`ecs`） | 平台低权限系统账号本机调用 | [inspect.sh](../../helpers/runner/inspect.sh) |
 | 受限 SSH 节点 | 独立 Ed25519 密钥 + 固定主机指纹 | 目标机 `authorized_keys` 强制命令，网页不可输入任意主机或命令 |
 | 远端 Linux Agent | 主动出站 `HTTPS POST /api/agent/poll` | `observe-runner.service`（`DynamicUser=true` + 固定动作脚本） |
 
@@ -32,6 +32,6 @@ Agent 空闲时每 2 秒轮询一次，异常时自动退避至最多 30 秒，�
 ## 维护、验证与回退
 
 - 任务与节点状态存储在 `/var/lib/observe-v2/execution.db`，请采用 SQLite 在线备份。调度线程依赖 `OBSERVE_WORKERS=1`（单 Gunicorn 工作进程）。
-- 隔离单元测试位于 [test_execution.py](../tests/unit/test_execution.py)，可执行 `python3 -m pytest tests/unit/test_execution.py`。
+- 隔离单元测试位于 [test_execution.py](../../tests/unit/test_execution.py)，可执行 `python3 -m pytest tests/unit/test_execution.py`。
 - 紧急止血可直接在页面开启全局暂停或停用目标节点；撤销 Agent 令牌后服务端会立即拒绝旧凭据，随后在受管主机执行 `systemctl disable --now observe-runner.service` 停止轮询。
-- 版本回退请使用 `sudo bash deploy/install.sh --rollback`，详见[安装、升级与恢复](deployment.md)。
+- 版本回退请使用 `sudo bash deploy/install.sh --rollback`，详见[安装、升级与恢复](../deployment/deployment.md)。

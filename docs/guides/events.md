@@ -1,6 +1,6 @@
 # 事件、通知和心跳
 
-[文档索引](README.md) · [安装与恢复](deployment.md) · [工作流手册](workflows.md)
+[文档索引](../README.md) · [安装与恢复](../deployment/deployment.md) · [工作流手册](workflows.md)
 
 在平台导航中进入 **事件与通知**（`#notifications`）。
 
@@ -27,6 +27,6 @@
 
 ## 验证与回退
 
-- 单元测试位于 [test_events.py](../tests/unit/test_events.py)，可使用 `python3 -m pytest tests/unit/test_events.py` 进行隔离验证。
+- 单元测试位于 [test_events.py](../../tests/unit/test_events.py)，可使用 `python3 -m pytest tests/unit/test_events.py` 进行隔离验证。
 - 故障排查优先查看 `journalctl -u observe-v2 -n 100 --no-pager` 以及 `/var/lib/observe-v2/pause-events` 标记状态。
-- 出现订阅异常时优先暂停对应订阅或后台任务；版本级回退请使用 `sudo bash deploy/install.sh --rollback`，详见[安装、升级与恢复](deployment.md)。
+- 出现订阅异常时优先暂停对应订阅或后台任务；版本级回退请使用 `sudo bash deploy/install.sh --rollback`，详见[安装、升级与恢复](../deployment/deployment.md)。

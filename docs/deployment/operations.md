@@ -1,6 +1,6 @@
 # Observe 运维手册
 
-[文档索引](README.md) · [安装、升级与恢复](deployment.md) · [应用配置](configuration.md) · [SSH 设备管理](devices.md)
+[文档索引](../README.md) · [安装、升级与恢复](deployment.md) · [应用配置](configuration.md) · [SSH 设备管理](../guides/devices.md)
 
 ## 日常告警与日报
 
@@ -23,7 +23,7 @@
 ## 首页、偏好设置与本机服务管理
 
 - **统一首页与偏好设置**：登录后默认进入 `#home` 综合首页，可在 `#prefs` 配置默认进入页、深色/浅色/跟随系统主题、自动刷新频率、默认项目筛选以及配置 JSON 导入导出。配置保存在 `platform.db` 的 `prefs` 表中。
-- **本机服务管理（`#services`）与最小权限助手**：`observe-v2` 以低权限 `DynamicUser` 运行，仅通过组授权 Unix Socket `/run/observe-svcctl.sock`（`observe-svcctl.socket` + `observe-svcctl@.service`）调用 [svcctl.py](../helpers/svcctl/svcctl.py)。助手支持自动发现本机 systemd 服务与 Docker 容器、查询日志及启停控制，并内置保护名单防止误停 `observe`、`observe-v2`、`nginx`、`ssh` 等核心服务。
+- **本机服务管理（`#services`）与最小权限助手**：`observe-v2` 以低权限 `DynamicUser` 运行，仅通过组授权 Unix Socket `/run/observe-svcctl.sock`（`observe-svcctl.socket` + `observe-svcctl@.service`）调用 [svcctl.py](../../helpers/svcctl/svcctl.py)。助手支持自动发现本机 systemd 服务与 Docker 容器、查询日志及启停控制，并内置保护名单防止误停 `observe`、`observe-v2`、`nginx`、`ssh` 等核心服务。
 - 如需关闭页面服务控制能力，在宿主机执行：
 
 ```bash

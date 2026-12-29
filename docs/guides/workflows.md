@@ -1,6 +1,6 @@
 # 工作流使用手册
 
-[文档索引](README.md) · [执行中心](execution-center.md) · [事件与通知](events.md) · [MCP 工具平台](mcp.md)
+[文档索引](../README.md) · [执行中心](execution-center.md) · [事件与通知](events.md) · [MCP 工具平台](mcp.md)
 
 在平台导航中进入 **工作流**（`#workflows`）。
 
@@ -31,6 +31,6 @@ curl -fsS -X POST "https://observe.example.org/api/v1/${PROJECT_ID}/flows/${FLOW
 
 ## 维护、验证与回退
 
-- 后端实现位于 [flows.py](../platform/backend/flows.py)，前端界面位于 [Flows.vue](../platform/frontend/src/Flows.vue)，定义、版本、运行、审批与日志存储在 `/var/lib/observe-v2/execution.db`，依赖 `OBSERVE_WORKERS=1`。
-- 隔离单元测试位于 [test_flows.py](../tests/unit/test_flows.py)，可执行 `python3 -m pytest tests/unit/test_flows.py`。
+- 后端实现位于 [flows.py](../../platform/backend/flows.py)，前端界面位于 [Flows.vue](../../platform/frontend/src/Flows.vue)，定义、版本、运行、审批与日志存储在 `/var/lib/observe-v2/execution.db`，依赖 `OBSERVE_WORKERS=1`。
+- 隔离单元测试位于 [test_flows.py](../../tests/unit/test_flows.py)，可执行 `python3 -m pytest tests/unit/test_flows.py`。
 - 出现流程异常时优先在页面停用对应工作流并复核审批/执行队列；版本级回退请使用 `sudo bash deploy/install.sh --rollback`。

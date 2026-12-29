@@ -1,6 +1,6 @@
 # Observe 接口与业务数据
 
-[文档索引](README.md) · [安装与恢复](deployment.md) · [MCP 工具平台](mcp.md)
+[文档索引](../README.md) · [安装与恢复](../deployment/deployment.md) · [MCP 工具平台](mcp.md)
 
 在平台导航中分别进入 **接口中心**（`#api`）、**项目与应用**（`#projects`）、**数据与文件**（`#business`）与 **自定义看板**（`#dashboard`）。
 
@@ -35,7 +35,7 @@ curl -fsS "https://observe.example.org/api/v1/1/tables/sensors?field=sensor&valu
   -H "X-API-Key: ${OBSERVE_KEY}"
 ```
 
-单条记录在路径后追加 `/<id>`，支持 `GET`、`PATCH` 和 `DELETE`。分页上限 100，支持精确匹配。业务层实现位于 [business.py](../platform/backend/business.py)，当前基于 SQLite。
+单条记录在路径后追加 `/<id>`，支持 `GET`、`PATCH` 和 `DELETE`。分页上限 100，支持精确匹配。业务层实现位于 [business.py](../../platform/backend/business.py)，当前基于 SQLite。
 
 ## 文件存储与恢复
 
@@ -43,7 +43,7 @@ curl -fsS "https://observe.example.org/api/v1/1/tables/sensors?field=sensor&valu
 
 `POST /api/v1/1/files` 以 `application/octet-stream` 上传原始字节（单次上限 8 MiB）。`GET` 同路径支持 `page=1` 分页（每页 100 条），`GET /api/v1/1/files/<id>` 下载。对象以对象编号和 SHA-256 命名，下载校验失败会自动尝试其他副本，无有效副本时返回 `503`。
 
-- **可选 NAS SSH 后端**：在 `.env` 配置 `OBSERVE_NAS_SSH_TARGET`（如 `ops@198.51.100.20`）与 `OBSERVE_NAS_STORE_ROOT`（如 `/srv/observe-storage`），在 NAS 上部署受限强制命令 [nas_store.py](../helpers/nas-store/nas_store.py)，并在平台宿主机 `/etc/observe/credentials/` 下放置 `nas-key` 与 `nas-hosts`（权限 `0600`），由 systemd `LoadCredential` 注入，切勿复用监控密钥。
+- **可选 NAS SSH 后端**：在 `.env` 配置 `OBSERVE_NAS_SSH_TARGET`（如 `ops@198.51.100.20`）与 `OBSERVE_NAS_STORE_ROOT`（如 `/srv/observe-storage`），在 NAS 上部署受限强制命令 [nas_store.py](../../helpers/nas-store/nas_store.py)，并在平台宿主机 `/etc/observe/credentials/` 下放置 `nas-key` 与 `nas-hosts`（权限 `0600`），由 systemd `LoadCredential` 注入，切勿复用监控密钥。
 - **备份策略**：业务库 `/var/lib/observe-v2/business.db` 与平台库 `/var/lib/observe-v2/platform.db` 须使用 SQLite 在线备份方式同时保存，并独立备份远端 NAS / S3 对象，禁止直接复制运行中的主数据库文件。
 - **后台同步控制**：同步线程由 `OBSERVE_WORKERS=1` 启动，每 30 秒检查到期清理与补传任务。需要暂停同步时可执行 `touch /var/lib/observe-v2/pause-sync`，恢复时移除该标记文件。
 - **看板链路汇总**：由 `observe-history.timer` 每分钟从采集器库只读生成 `/run/observe-history/history.json`，按实际探测包加权聚合，历史不足时以灰色显示，导出超过 3 分钟未更新时自动回退至原始采样。

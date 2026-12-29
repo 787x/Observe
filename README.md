@@ -85,7 +85,7 @@ sudo bash deploy/install.sh --rollback --check
 sudo bash deploy/install.sh --rollback
 ```
 
-更多安装选项（公网域名/IP、Let's Encrypt 自动证书、外部反向代理、组件增装）详见 [安装、升级与恢复手册](docs/deployment.md)。
+更多安装选项（公网域名/IP、Let's Encrypt 自动证书、外部反向代理、组件增装）详见 [安装、升级与恢复手册](docs/deployment/deployment.md)。
 
 ## 安全模型
 
@@ -112,10 +112,9 @@ observe/
 ## 文档导航
 
 - [文档总索引](docs/README.md)
-- [安装、升级与恢复](docs/deployment.md) · [应用配置](docs/configuration.md)
-- [运维手册](docs/operations.md) · [SSH 设备管理](docs/devices.md)
-- [接口与业务数据](docs/api-storage.md) · [事件、通知和心跳](docs/events.md)
-- [执行中心](docs/execution-center.md) · [工作流手册](docs/workflows.md) · [MCP 工具平台](docs/mcp.md)
+- **安装与运维**：[安装、升级与恢复](docs/deployment/deployment.md) · [应用配置](docs/deployment/configuration.md) · [运维手册](docs/deployment/operations.md)
+- **功能指南**：[SSH 设备管理](docs/guides/devices.md) · [接口与业务数据](docs/guides/api-storage.md) · [事件、通知和心跳](docs/guides/events.md) · [执行中心](docs/guides/execution-center.md) · [工作流手册](docs/guides/workflows.md) · [MCP 工具平台](docs/guides/mcp.md)
+- **架构与测试**：[安全模型与权限边界](docs/architecture/security.md) · [本地开发与测试指南](docs/architecture/testing.md)
 
 ## 本地开发与测试
 
