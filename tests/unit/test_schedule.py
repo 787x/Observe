@@ -418,6 +418,65 @@ def test_collector_api_power_states(monkeypatch, tmp_path):
             observe.c.close()
 
 
+def test_tick_mutes_checks_crossing_either_window_edge(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs'].update(limits={'offline_checks': 1}, schedule={
+            'mode': 'scheduled', 'grace_before': 0, 'grace_after': 0,
+            'windows': [{'days': [1], 'start': '23:00', 'end': '07:00'}],
+        })
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        cfg['daily'] = False
+        sent = []
+        monkeypatch.setattr(observe, 'config', lambda: cfg)
+        monkeypatch.setattr(observe, 'send', lambda _, title, body: sent.append(title))
+        monkeypatch.setattr(observe.time, 'time', lambda: now)
+        for edge in [(28, 23), (29, 7)]:
+            now = int(_ts_shanghai(2026, 12, *edge, 0)) + 5
+            observe.tick([('ecs', dict(ok=False, t=now - 10))])
+            assert not observe.state['ecs']['active']
+            assert not sent
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute("select count(*) from samples where k='ecs'").fetchone()[0] == 0
+        now += 60
+        observe.tick([('ecs', dict(ok=False, t=now))])
+        assert len(sent) == 1 and '采集失败' in sent[0]
+        observe.c.close()
+
+
+def test_muted_checks_recover_only_on_confirmed_success(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        monkeypatch.setitem(observe.labels, 'l1', '主链路')
+        dev = observe.devices['ecs']
+        dev['limits'] = {'high_checks': 1, 'offline_checks': 1}
+        cfg = observe.config()
+        t = int(_ts_shanghai(2026, 12, 28, 12, 0))
+        good = dict(ok=True, disk={}, raid=[], container=[])
+        domain = 'box.test'
+        with contextlib.closing(observe.db()) as c:
+            c.execute('insert into heartbeats values(?,?,?,?)', ('ecs', t-600, '127.0.0.1', '{}'))
+            observe.evaluate(c, 'ecs', dict(good, t=t, links={'l1': [4, 1, 500]},
+                dns=[dict(domain=domain, error='NXDOMAIN', web_err='连接失败')]), cfg)
+            active = observe.state['ecs']['active']
+            assert len(active) == 5
+            dev['schedule'] = {'mode': 'on_demand'}
+            observe.evaluate(c, 'ecs', dict(good, t=t+60, links={'l1': [4, 0, 0]},
+                dns=[dict(domain=domain, error='查询失败')]), cfg)
+            assert len(active) == 5
+            c.execute('update heartbeats set t=? where k=?', (t+120, 'ecs'))
+            observe.evaluate(c, 'ecs', dict(good, t=t+120, links={'l1': [4, 4, 10]},
+                dns=[dict(domain=domain, error='', web_err='')]), cfg)
+            assert active == []
+            assert c.execute("select count(*) from events where msg like '恢复%'").fetchone()[0] == 5
+        observe.c.close()
+
+
 def test_probe_window_does_not_revive_stale_or_failed_samples(monkeypatch, tmp_path):
     tmp = _load_fresh_collector(monkeypatch, tmp_path)
     with contextlib.chdir(tmp):

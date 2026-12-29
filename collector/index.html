@@ -113,10 +113,10 @@ $('#devForm').onsubmit=async e=>{
   mode,
   timezone:$('#schedTz').value.trim()||'Asia/Shanghai',
   windows:mode==='scheduled'?wins:[],
-  grace_before:+$('#schedGraceBefore').value||0,
-  grace_after:+$('#schedGraceAfter').value||0,
-  window_action:$('#schedAction').value,
-  probe_interval:+$('#schedProbeInt').value||300,
+  grace_before:mode==='scheduled'?+$('#schedGraceBefore').value:s.grace_before,
+  grace_after:mode==='scheduled'?+$('#schedGraceAfter').value:s.grace_after,
+  window_action:mode==='scheduled'?$('#schedAction').value:s.window_action,
+  probe_interval:$('#schedProbeInt').disabled?s.probe_interval:(+$('#schedProbeInt').value||300),
   clear_active_on_window:$('#schedClearActive').checked,
   suppress:sup
  }

@@ -2,6 +2,7 @@
 import {ref,computed,onMounted,onUnmounted,watch} from 'vue'
 import {Search,RefreshCw,SlidersHorizontal,Plus,CheckCircle2,AlertTriangle,ShieldCheck,Server,Cpu,Database,Bell,GitBranch,Boxes,Compass,Clock,Trash2} from 'lucide-vue-next'
 import HomeShortcuts from './HomeShortcuts.vue'
+import {hostState as deviceState} from './hostState.js'
 
 const props=defineProps(['a','api','up','prefs'])
 const home=ref(null)
@@ -95,13 +96,7 @@ function bytes(n){
 }
 const hosts=computed(()=>Object.entries(props.a?.data||{}))
 const isScheduledOff=d=>Boolean(d?.scheduled_off||d?.power_state==='scheduled_off'||d?.power_state==='on_demand_off')
-function hostState(d){
- if(!d.enabled)return {cls:'muted',text:'暂停'}
- if(props.up(d))return {cls:'good',text:'● 在线'}
- if(d.power_state==='scheduled_off'||(d.scheduled_off&&d.schedule_mode==='scheduled'))return {cls:'muted',text:'计划关机'}
- if(d.power_state==='on_demand_off'||(d.scheduled_off&&d.schedule_mode==='on_demand'))return {cls:'muted',text:'按需离线'}
- return {cls:'red',text:'离线'}
-}
+const hostState=d=>deviceState(d,props.up)
 const onlineCount=computed(()=>hosts.value.filter(([,d])=>props.up(d)).length)
 const enabledHosts=computed(()=>hosts.value.filter(([,d])=>d.enabled))
 const scheduledOffCount=computed(()=>hosts.value.filter(([,d])=>d.enabled&&!props.up(d)&&isScheduledOff(d)).length)

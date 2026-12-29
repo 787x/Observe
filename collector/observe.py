@@ -121,10 +121,10 @@ def _apply_window_silence(c,k,win,now_ts):
     st['active'].remove(key);st['counts'].pop(key,None);changed=True
     c.execute('insert into events values(?,?,?)',(int(now_ts),k,'静默 · '+devices[k]['name']+' · '+key))
  if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
-def evaluate(c,k,d,cfg):
+def evaluate(c,k,d,cfg,win=None):
  opts=devices[k]['limits']
  cfg={**cfg,k:{**cfg.get(k,{}),**opts},'limits':{**cfg['limits'],**opts},**opts}
- win=schedule.evaluate_window(devices[k],d['t'])
+ if win is None:win=schedule.evaluate_window(devices[k],d['t'])
  sup=win['suppress']
  suppress_offline=win['active_off'] and sup['offline']
  suppress_hb=win['active_off'] and sup['heartbeat']
@@ -135,6 +135,9 @@ def evaluate(c,k,d,cfg):
  if suppress_offline and not d['ok']:st['silent_failure']=d['t']
  else:st.pop('silent_failure',None)
  bad={}
+ # Muted checks can recover existing alerts only with positive evidence.
+ healthy=set()
+ healthy_domains=[]
  hb_row=c.execute('select t,ip from heartbeats where k=?',(k,)).fetchone()
  hb_limit=max(180,cfg['offline_checks']*60+30)
  hb_stale=bool(hb_row and (d['t']-hb_row[0])>hb_limit)
@@ -146,9 +149,12 @@ def evaluate(c,k,d,cfg):
    else:bad['采集失败']=cfg['offline_checks']
  else:
   st['prev']=d
+  if hb_row and not hb_stale:healthy.add('公网心跳超时（Tailscale 正常）')
   if hb_row and hb_stale and not suppress_hb:bad['公网心跳超时（Tailscale 正常）']=cfg['offline_checks']
   lim=cfg['limits']
   for item in d.get('dns',[]):
+   if item.get('error')=='':healthy_domains.append('DDNS '+item['domain']+' ')
+   if item.get('web_err')=='' and item.get('cert_ok') is not False:healthy_domains.append('Web 不可达 '+item['domain']+' ')
    if item.get('error') and not suppress_ddns:bad['DDNS '+item['domain']+' '+item['error']]=cfg['offline_checks']
    if item.get('cert_ok') is False:bad['证书异常 '+item['domain']]=1
    elif item.get('cert_days') is not None and item['cert_days']<lim['cert_days']:bad['证书即将到期 '+item['domain']]=1
@@ -168,10 +174,15 @@ def evaluate(c,k,d,cfg):
    if bt.get('read',0)>b_read or bt.get('write',0)>0 or bt.get('corrupt',0)>0:bad['Btrfs '+bt['mount']+' I/O 错误']=1
   for pool in d.get('pool',[]):
    if pool['status']!='ONLINE' or any(int(x)>0 for x in pool['counts'] if x.isdigit()) or 'No known data errors' not in pool['errors']:bad['ZFS 存储池异常']=1
-  if not suppress_links:
-   for link,(n,r,ms) in d.get('links',{}).items():
-    if n and 100*(n-r)/n>=lim['loss']:bad[labels[link]+' 丢包']=cfg['high_checks']
-    if ms>=lim['latency']:bad[labels[link]+' 延迟过高']=cfg['high_checks']
+  for link,(n,r,ms) in d.get('links',{}).items():
+   loss_key=labels[link]+' 丢包'
+   latency_key=labels[link]+' 延迟过高'
+   if n and 100*(n-r)/n>=lim['loss']:
+    if not suppress_links:bad[loss_key]=cfg['high_checks']
+   elif n:healthy.add(loss_key)
+   if ms>=lim['latency']:
+    if not suppress_links:bad[latency_key]=cfg['high_checks']
+   elif r:healthy.add(latency_key)
   for key,label in [('busy','CPU'),('ram','内存'),('hot','温度')]:
    if (d.get(key) or 0)>=cfg[k].get(key,cfg['limits'][key]):bad[label+'过高']=cfg['high_checks']
   for path,v in d['disk'].items():
@@ -190,7 +201,8 @@ def evaluate(c,k,d,cfg):
   else:
    st['counts'].pop(key,None)
    if not active:continue
-   if _suppressed_key(key,win) and (not d['ok'] or key not in OFFLINE_KEYS):
+   recovered=d['ok'] and (key in OFFLINE_KEYS or key in healthy or key.startswith(tuple(healthy_domains)))
+   if _suppressed_key(key,win) and not recovered:
     if not win['clear_active_on_window']:continue
     st['active'].remove(key)
     c.execute('insert into events values(?,?,?)',(d['t'],k,'静默 · '+devices[k]['name']+' · '+key))
@@ -244,12 +256,14 @@ def tick(results):
  cfg=config()
  now_ts=time.time()
  with db() as c:
-  for k,item in list(devices.items()):
-   if item['enabled']:
-    _apply_window_silence(c,k,schedule.evaluate_window(item,now_ts),now_ts)
+  windows={k:schedule.evaluate_window(item,now_ts) for k,item in list(devices.items()) if item['enabled']}
+  for k,current in windows.items():
+   _apply_window_silence(c,k,current,now_ts)
   for k,d in results:
-   win=schedule.evaluate_window(devices[k],d['t'])
-   evaluate(c,k,d,cfg)
+   # An in-flight check may overlap either edge of the silence window.
+   current=windows[k]
+   win=current if current['active_off'] else schedule.evaluate_window(devices[k],d['t'])
+   evaluate(c,k,d,cfg,win)
    if d['ok'] or not (win['active_off'] and win['suppress']['offline']):
     c.execute('insert or replace into samples values(?,?,?)',(d['t'],k,json.dumps(d)))
   now=time.localtime()
