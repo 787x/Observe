@@ -46,6 +46,9 @@ with db() as c:
  CREATE INDEX IF NOT EXISTS bytime on events(t);
  CREATE TABLE IF NOT EXISTS state(k text primary key,data text);
  CREATE TABLE IF NOT EXISTS queue(t integer,title text,body text);
+ CREATE TABLE IF NOT EXISTS queued_alerts(mail_id integer primary key,k text,alert text);
+ CREATE TRIGGER IF NOT EXISTS forget_queued_alert AFTER DELETE ON queue
+ BEGIN DELETE FROM queued_alerts WHERE mail_id=old.rowid; END;
  CREATE TABLE IF NOT EXISTS heartbeats(k text primary key,t integer,ip text,info text);
  CREATE TABLE IF NOT EXISTS mac_names(mac text primary key,name text,updated integer);""")
 state={k:json.loads(v) for k,v in c.execute('select * from state')}
@@ -99,6 +102,26 @@ def read(k,test=False):
  except Exception as e:d['error']=type(e).__name__;print(k,e,flush=True)
  return k,d
 OFFLINE_KEYS={'采集失败','Tailscale 或子网转发异常（公网心跳正常）','疑似断网、停电或路由器离线（公网心跳超时）'}
+def _silence_alert(c,k,key,ts):
+ # Preserve the three-column queue shared with renew-alert.py. Older mail
+ # can only be attributed safely when its event identifies a unique device.
+ c.execute('delete from queue where rowid in (select mail_id from queued_alerts where k=? and alert=?)',(k,key))
+ c.execute("""delete from queue where title like '告警 · %' and substr(title,-length(?))=?
+  and rowid not in (select mail_id from queued_alerts)
+  and (select case when count(distinct k)=1 then min(k) end from events
+       where events.t=queue.t and events.msg=queue.title)=?""",(' · '+key,' · '+key,k))
+ c.execute('insert into events values(?,?,?)',(int(ts),k,'静默 · '+devices[k]['name']+' · '+key))
+
+def _incident_key(st,reason,matches):
+ # A changing diagnosis must not split a continuous failure. Keep the
+ # original active title, but use the latest reason until the threshold.
+ for key in st['active']:
+  if matches(key):return key
+ for key in list(st['counts']):
+  if key!=reason and matches(key):
+   st['counts'][reason]=st['counts'].get(reason,0)+st['counts'].pop(key)
+ return reason
+
 def _suppressed_key(key,win):
  if not win['active_off']:return False
  sup=win['suppress']
@@ -119,7 +142,7 @@ def _apply_window_silence(c,k,win,now_ts):
   for key in list(st.get('active',[])):
    if _suppressed_key(key,win):
     st['active'].remove(key);st['counts'].pop(key,None);changed=True
-    c.execute('insert into events values(?,?,?)',(int(now_ts),k,'静默 · '+devices[k]['name']+' · '+key))
+    _silence_alert(c,k,key,now_ts)
  if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 def evaluate(c,k,d,cfg,win=None):
  opts=devices[k]['limits']
@@ -132,8 +155,12 @@ def evaluate(c,k,d,cfg,win=None):
  suppress_links=win['active_off'] and sup['links']
  st=state.setdefault(k,{'counts':{},'active':[]})
  # Keep the latest failed attempt visible without counting it in reports.
- if suppress_offline and not d['ok']:st['silent_failure']=d['t']
- else:st.pop('silent_failure',None)
+ if suppress_offline and not d['ok']:
+  st['silent_failure']=d['t']
+  st['silent_dns']=d.get('dns')
+ else:
+  st.pop('silent_failure',None)
+  st.pop('silent_dns',None)
  bad={}
  # Muted checks can recover existing alerts only with positive evidence.
  healthy=set()
@@ -156,12 +183,10 @@ def evaluate(c,k,d,cfg,win=None):
    else:healthy.add(expiring)
  if not d['ok']:
   if not suppress_offline:
-   # Keep one incident until collection succeeds, even if heartbeat status changes.
-   incident=next((key for key in st['active'] if key in OFFLINE_KEYS),None)
-   if incident:bad[incident]=cfg['offline_checks']
-   elif hb_row and not hb_stale:bad['Tailscale 或子网转发异常（公网心跳正常）']=cfg['offline_checks']
-   elif hb_row and hb_stale:bad['疑似断网、停电或路由器离线（公网心跳超时）']=cfg['offline_checks']
-   else:bad['采集失败']=cfg['offline_checks']
+   if not hb_row:reason='采集失败'
+   elif hb_stale:reason='疑似断网、停电或路由器离线（公网心跳超时）'
+   else:reason='Tailscale 或子网转发异常（公网心跳正常）'
+   bad[_incident_key(st,reason,OFFLINE_KEYS.__contains__)]=cfg['offline_checks']
  else:
   st['prev']=d
   if hb_row and not hb_stale:healthy.add('公网心跳超时（Tailscale 正常）')
@@ -169,8 +194,11 @@ def evaluate(c,k,d,cfg,win=None):
   for item in d.get('dns',[]):
    if item.get('error')=='':healthy_domains.append('DDNS '+item['domain']+' ')
    if item.get('web_err')=='' and item.get('cert_ok') is not False:healthy_domains.append('Web 不可达 '+item['domain']+' ')
-   if item.get('error') and not suppress_ddns:bad['DDNS '+item['domain']+' '+item['error']]=cfg['offline_checks']
-   if item.get('web_err') and not suppress_ddns:bad['Web 不可达 '+item['domain']+' '+item['web_err']]=cfg['offline_checks']
+   if not suppress_ddns:
+    for field,label in (('error','DDNS '),('web_err','Web 不可达 ')):
+     if item.get(field):
+      prefix=label+item['domain']+' '
+      bad[_incident_key(st,prefix+item[field],lambda key:key.startswith(prefix))]=cfg['offline_checks']
   day=date.today().isoformat()
   c.execute('insert into traffic values(?,?,?,?,?) on conflict(day,k) do update set rx=rx+excluded.rx,tx=tx+excluded.tx',(day,k,*d.get('delta',[0,0]),d['t']))
   if k=='ecs' and c.execute('select sum(tx) from traffic where day like ? and k=?',(day[:7]+'%',k)).fetchone()[0]>=lim['quota']*10**9:bad['月发送量超限']=1
@@ -219,12 +247,15 @@ def evaluate(c,k,d,cfg,win=None):
    if _suppressed_key(key,win) and not recovered:
     if not win['clear_active_on_window']:continue
     st['active'].remove(key)
-    c.execute('insert into events values(?,?,?)',(d['t'],k,'静默 · '+devices[k]['name']+' · '+key))
+    _silence_alert(c,k,key,d['t'])
     continue
+   if key.startswith(('DDNS ','Web 不可达 ')) and not recovered:continue
    st['active'].remove(key)
   title=('恢复 · ' if active else '告警 · ')+devices[k]['name']+' · '+key
   c.execute('insert into events values(?,?,?)',(d['t'],k,title))
-  if cfg['smtp']['enabled']:c.execute('insert into queue values(?,?,?)',(d['t'],title,time.strftime('%F %T')+' 上海时间\n'+title))
+  if cfg['smtp']['enabled']:
+   mail=c.execute('insert into queue values(?,?,?)',(d['t'],title,time.strftime('%F %T')+' 上海时间\n'+title))
+   if not active:c.execute('insert into queued_alerts values(?,?,?)',(mail.lastrowid,k,key))
  c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 labels={k:v[1] for k,v in cfg_env.LINKS.items()}
 def links(c,start,end):
@@ -329,8 +360,11 @@ def api():
    if item['archived']:continue
    row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
    d=json.loads(row[0]) if row else dict(ok=False,t=0)
-   failed=state.get(k,{}).get('silent_failure')
-   if failed is not None and failed>=d['t']:d=dict(ok=False,t=failed)
+   st=state.get(k,{})
+   failed=st.get('silent_failure')
+   if failed is not None and failed>=d['t']:
+    d=dict(ok=False,t=failed)
+    if st.get('silent_dns') is not None:d['dns']=st['silent_dns']
    win=schedule.evaluate_window(item,now)
    # Only a sample from this window may use its longer freshness period.
    probing=win['in_window'] and win['window_action']=='probe' and d['t']>=win['window_start']

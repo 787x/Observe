@@ -201,7 +201,10 @@ def evaluate_window(device_or_sched, ts=None):
     for w in sched['windows']:
         sh, sm = _parse_hm(w['start'])
         eh, em = _parse_hm(w['end'])
-        desc = w['label'] or f"{w['start']}–{w['end']}"
+        full_day = (sh, sm) == (eh, em)
+        if full_day:
+            sh = sm = eh = em = 0
+        desc = w['label'] or ('全天' if full_day else f"{w['start']}–{w['end']}")
         # A window ending late the next day can extend into a third date.
         for offset in offsets:
             anchor = dt.date() + timedelta(days=offset)

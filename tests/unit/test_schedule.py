@@ -599,6 +599,118 @@ def test_heartbeat_change_does_not_resolve_offline_incident(monkeypatch, tmp_pat
         observe.c.close()
 
 
+def test_equal_non_midnight_times_cover_selected_calendar_day():
+    sched = dict(mode='scheduled', grace_before=0, grace_after=0,
+                 windows=[dict(days=[1], start='09:00', end='09:00')])
+    for day, hour, minute, expected in [(27, 23, 59, False), (28, 0, 0, True),
+                                        (28, 23, 59, True), (29, 0, 0, False)]:
+        assert sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, day, hour, minute))['active_off'] is expected
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_silence_cancels_pending_alert_only_for_its_device(monkeypatch, tmp_path, legacy):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        cfg['daily'] = False
+        monkeypatch.setattr(observe, 'config', lambda: cfg)
+        now = int(_ts_shanghai(2026, 12, 28, 22, 59))
+        monkeypatch.setattr(observe.time, 'time', lambda: now)
+        dev = observe.devices['ecs']
+        dev.update(limits={'offline_checks': 1}, schedule=dict(mode='scheduled',
+            grace_before=0, clear_active_on_window=True,
+            windows=[dict(days=[1], start='23:00', end='07:00')]))
+        observe.devices['other'] = dict(dev, id='other', schedule=sched_mod.default_schedule())
+
+        def fail(*args):
+            raise TimeoutError()
+
+        monkeypatch.setattr(observe, 'send', fail)
+        observe.tick([('ecs', dict(ok=False, t=now)), ('other', dict(ok=False, t=now-int(legacy)))])
+        with contextlib.closing(observe.db()) as c:
+            if legacy:
+                c.execute('delete from queued_alerts')
+            c.execute("insert into queue values(?, '证书续期', 'renew')", (now,))
+            c.commit()
+        sent = []
+        monkeypatch.setattr(observe, 'send', lambda _, title, body: sent.append(title))
+        now += 60
+        observe.tick([])
+        assert not observe.state['ecs']['active']
+        assert observe.state['other']['active'] == ['采集失败']
+        assert sent == ['告警 · '+dev['name']+' · 采集失败', '证书续期']
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute('select count(*) from queued_alerts').fetchone()[0] == 0
+        observe.c.close()
+
+
+def test_pending_offline_count_survives_heartbeat_timeout(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs']['limits'] = {'offline_checks': 3}
+        t = int(_ts_shanghai(2026, 12, 28, 12, 0))
+        with contextlib.closing(observe.db()) as c:
+            c.execute('insert into heartbeats values(?,?,?,?)', ('ecs', t-100, '127.0.0.1', '{}'))
+            for offset in (0, 60, 120):
+                observe.evaluate(c, 'ecs', dict(ok=False, t=t+offset), observe.config())
+                assert bool(observe.state['ecs']['active']) == (offset == 120)
+            assert '公网心跳超时' in observe.state['ecs']['active'][0]
+        observe.c.close()
+
+
+def test_dns_and_web_diagnosis_changes_preserve_incidents(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs']['limits'] = {'offline_checks': 2}
+        t = int(_ts_shanghai(2026, 12, 28, 12, 0))
+        with contextlib.closing(observe.db()) as c:
+            def check(offset, error, web_err):
+                sample = dict(ok=True, t=t+offset, disk={}, raid=[], container=[],
+                              dns=[dict(domain='a.test', error=error, web_err=web_err)])
+                observe.evaluate(c, 'ecs', sample, observe.config())
+
+            check(0, 'NXDOMAIN', '连接失败')
+            check(60, '查询失败', '连接超时')
+            active = set(observe.state['ecs']['active'])
+            assert active == {'DDNS a.test 查询失败', 'Web 不可达 a.test 连接超时'}
+            check(120, 'NXDOMAIN', 'HTTP 500')
+            assert set(observe.state['ecs']['active']) == active
+            assert c.execute('select count(*) from events').fetchone()[0] == 2
+            check(180, '', 'HTTP 500')
+            assert observe.state['ecs']['active'] == ['Web 不可达 a.test 连接超时']
+            check(240, '', '')
+            assert not observe.state['ecs']['active']
+            assert c.execute("select count(*) from events where msg like '恢复%'").fetchone()[0] == 2
+        observe.c.close()
+
+
+def test_silent_failure_retains_latest_dns_without_failed_sample(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs']['schedule'] = dict(mode='on_demand')
+        t = int(observe.time.time())
+        dns = [dict(domain='box.test', proto='https', cert_ok=True, cert_days=1, values=[])]
+        observe.tick([('ecs', dict(ok=False, t=t, dns=dns))])
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute("select count(*) from samples where k='ecs'").fetchone()[0] == 0
+            observe.state['ecs'] = json.loads(c.execute("select data from state where k='ecs'").fetchone()[0])
+        status = json.loads(observe.api())['data']['ecs']
+        assert not status['ok'] and status['dns'] == dns
+        assert status['active'] == ['证书即将到期 box.test']
+        observe.tick([('ecs', dict(ok=True, t=t+60, disk={}, raid=[], container=[]))])
+        assert 'silent_dns' not in observe.state['ecs']
+        observe.c.close()
+
+
 def test_endpoints_snapshot_exposes_scheduled_off():
     if BACKEND_DIR not in sys.path:
         sys.path.insert(0, BACKEND_DIR)
