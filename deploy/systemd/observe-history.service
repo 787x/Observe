@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only Observe link aggregates
+After=observe.service
+[Service]
+Type=oneshot
+User=observe
+EnvironmentFile=/etc/observe/runtime.env
+Group=observe-history
+RuntimeDirectory=observe-history
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /opt/observe/current/platform/backend/link_history.py
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0027

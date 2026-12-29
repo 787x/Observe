@@ -1,0 +1,226 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Observe · 设备监控</title>
+<style>
+*{box-sizing:border-box}:root{--bg:#f2f5fa;--surface:#ffffff;--surface2:#ffffff;--text:#162944;--text2:#263c5e;--muted-text:#5c708d;--blue:#305fe4;--green:#00886d;--red:#bd471e;--line:#e3e9f2;--border:#d6dfeb;--row-line:#ecf0f7;--th-bg:#f6f8fc;--row-hover:#f8faff;--track:#edf1f6;--bar-bg:#f4f7fc;--grid-line:#e6ebf4;--tag-ok-bg:#e3f8f1;--tag-warn-bg:#fff0e6;--tag-amber-bg:#fff6df;--tag-amber:#9a5b00;--tag-muted-bg:#edf1f7;--tag-muted:#64758e;--banner-bg:#e3edff;--banner-text:#2b519e;--risk-bg:#fff6df;--risk-text:#8a4f00;--risk-line:#f4d898;--ico-bg:#eaf0ff;--aside-bg:#101f36;--aside-hover:#223858;--aside-line:#33415b;--shadow:#10285003;--sel-shadow:#254bb211}
+html[data-theme="dark"]{color-scheme:dark;--bg:#0b1320;--surface:#131e30;--surface2:#19263c;--text:#e6edf7;--text2:#d5e0f0;--muted-text:#93a6c2;--blue:#6aa1ff;--green:#34d3a8;--red:#ff8166;--line:#22324b;--border:#2d405e;--row-line:#1e2d44;--th-bg:#172438;--row-hover:#1a2940;--track:#22324a;--bar-bg:#172438;--grid-line:#243652;--tag-ok-bg:#0f332a;--tag-warn-bg:#3c1f19;--tag-amber-bg:#382a10;--tag-amber:#f6be58;--tag-muted-bg:#202f46;--tag-muted:#a4b6d1;--banner-bg:#152a4a;--banner-text:#9ec2ff;--risk-bg:#35270f;--risk-text:#f6be58;--risk-line:#5e4619;--ico-bg:#192d4f;--aside-bg:#0a1220;--aside-hover:#1a2b46;--aside-line:#22334d;--shadow:#00000028;--sel-shadow:#4a80f022}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Segoe UI","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}aside{position:fixed;inset:0 auto 0 0;width:198px;background:var(--aside-bg);color:#b8c6de;padding:28px 15px;border-right:1px solid var(--aside-line)}aside strong{display:flex;gap:10px;align-items:center;color:white;font-size:23px;letter-spacing:-.7px;margin:0 9px 38px}aside strong svg{background:#376bf8;border-radius:10px;padding:5px}nav a,aside footer a{display:flex;gap:13px;align-items:center;padding:12px 16px;border-radius:9px;color:inherit;margin:5px 0}nav a:hover,aside footer a:hover{background:var(--aside-hover)}nav a.on{color:white;background:#305fe4}aside footer{position:absolute;bottom:20px;width:165px;border-top:1px solid var(--aside-line);padding-top:12px}main{margin-left:198px;padding:30px clamp(18px,3vw,50px);max-width:1700px}a{color:var(--blue);text-decoration:none}h1,h2,h3,p{margin:0}h1{font-size:26px}h2{font-size:17px}h3{font-size:14px}small,p,time,label{font-size:12px;color:var(--muted-text)}header,.row,.pair,.tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.tools{justify-content:flex-start}button,input,select{border:1px solid var(--border);background:var(--surface2);border-radius:8px;padding:9px 13px;color:var(--text2);font:inherit;max-width:100%}button,summary,select{cursor:pointer}button:hover{border-color:var(--blue)}.primary{background:#305fe4;color:white;border:none}.sm{padding:4px 9px;font-size:12px;border-radius:6px}article,.box{border:1px solid var(--line);background:var(--surface);padding:20px;border-radius:15px;box-shadow:0 3px 6px var(--shadow);min-width:0}article{margin-top:16px}.grid{display:grid;gap:14px;margin-top:16px;grid-template-columns:repeat(2,minmax(0,1fr))}.four{grid-template-columns:repeat(4,minmax(0,1fr))}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.big{font-size:26px;letter-spacing:-.8px;font-weight:650}.num{font:600 18px/1.6 "Segoe UI",sans-serif}.tag{font-weight:550;font-size:12px;padding:4px 9px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;border-radius:20px;color:var(--green);background:var(--tag-ok-bg)}.tag:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.warn{color:var(--red);background:var(--tag-warn-bg)}.amber{color:var(--tag-amber);background:var(--tag-amber-bg)}.muted{color:var(--tag-muted);background:var(--tag-muted-bg)}.blue{color:var(--blue)}.green{color:var(--green)}.red{color:var(--red)}.pair{margin-top:14px}.track{height:6px;background:var(--track);border-radius:8px;margin-top:5px;overflow:hidden}.track i{height:100%;display:block;border-radius:8px;background:var(--blue)}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:13px;margin-top:14px}th{font-weight:500;background:var(--th-bg);font-size:12px;color:var(--muted-text)}td,th{padding:12px;border-bottom:1px solid var(--row-line)}tr:last-child td{border:0}tbody tr:hover{background:var(--row-hover)}svg.chart{width:100%;height:100px;margin-top:10px;display:block}.banner{padding:12px 16px;margin-top:15px;border-radius:10px;background:var(--banner-bg);color:var(--banner-text)}.banner.risk{background:var(--risk-bg);color:var(--risk-text);border:1px solid var(--risk-line)}.box.device{cursor:pointer;transition:.16s}.device:hover,.device.selected{border-color:var(--blue);box-shadow:0 3px 16px var(--sel-shadow)}.ico{display:grid;place-items:center;width:35px;height:35px;border-radius:10px;background:var(--ico-bg);color:var(--blue)}.device .tools{flex-wrap:nowrap}.device .row{gap:6px}.device .num{font-size:15px}.device .pair{margin-top:11px}label{display:flex;flex-direction:column;gap:6px}input,select{font-size:14px}input[type=checkbox]{width:17px;height:17px;accent-color:var(--blue)}summary{color:var(--blue)}.txt{white-space:pre-wrap;overflow-wrap:anywhere}.bar{display:flex;align-items:flex-end;height:130px;gap:4px;padding-top:10px}.bar>div{flex:1;display:flex;align-items:end;gap:1px;height:100%;background:var(--bar-bg)}.bar i{flex:1}.dots{display:flex;gap:2px;margin:16px 0 6px;height:25px}.dots i{flex:1;max-width:10px;border-radius:2px}#message{color:var(--red)}#message:empty{display:none}.foot{margin-top:20px}hr{border:0;border-top:1px solid var(--line);margin:16px 0}.detail{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}.link{border:0;background:none;padding:0;color:var(--blue)}
+@media(max-width:1290px){.four{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:1000px){.three,.detail{grid-template-columns:1fr}aside{position:static;width:auto;padding:10px;border-right:0}aside strong{display:none}nav{display:flex;overflow:auto}nav a{flex-shrink:0;margin:0;padding:9px 11px;gap:6px}aside footer{display:none}main{margin:0;padding:16px}}@media(max-width:650px){input,select{font-size:16px}#form button{min-height:44px}.grid{grid-template-columns:1fr}.box,article{padding:15px}h1{font-size:22px}header{gap:12px}.big{font-size:23px}.tools input{max-width:100%}nav a{font-size:13px}.detail{gap:0}}
+dialog{color:#162944;width:min(700px,96vw);max-height:90dvh;border:none;border-radius:16px;padding:22px}dialog::backdrop{background:#081e3d88}dialog textarea{width:100%;height:32vh;margin:18px 0;font:12px monospace}dialog input{min-width:0;width:100%}#notice{color:#ad4825}dialog label{min-width:0}</style>
+<script>(()=>{const s=localStorage.getItem('observe_theme');const d=s?s==='dark':matchMedia('(prefers-color-scheme:dark)').matches;if(d)document.documentElement.dataset.theme='dark'})()</script>
+<dialog id="fleet"></dialog><aside><strong id="brand"></strong><nav></nav><footer></footer></aside><main><header><div><h1></h1><p id="stamp"></p></div><div class="tools"><span id="live"></span><button id="themeBtn" onclick="toggleTheme()" title="切换深色/浅色模式"></button><button onclick="loadData()">↻ 刷新</button></div></header><div id="message"></div><div id="view"></div><p class="foot">按设备间隔采集 · 时间均为北京时间 · 网卡流量按十进制统计</p></main>
+<script src="/nacl.js"></script><script>
+const $=s=>document.querySelector(s),E=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
+const icons=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 4h18v7H3z M3 14h18v7H3z M6 7h2 M6 17h2','M2 8Q12 -1 22 8 M5 12Q12 5 19 12 M8 16Q12 12 16 16 M12 20h.1','M2 13h5l3-9 4 16 3-9h5','M4 3v18h17 M9 16v-5 M14 16V5 M19 16V8','M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20h4','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']
+const icon=i=>'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[i]+'"/></svg>'
+const pages=['运行总览','存储健康','无线终端','链路质量','月度流量','告警日报','系统设置','域名证书'],tabs=['overview','storage','wifi','links','traffic','events','settings','ddns'],local=location.hostname==='127.0.0.1',admin=false
+$('#brand').innerHTML=icon(3)+'Observe'
+$('footer').innerHTML=''
+let A,D,tab=0,device='ecs',month='',site='all',search='',range=30
+const tag=(t,c='')=>'<span class="tag '+c+'">'+E(t)+'</span>',pair=(a,b)=>'<div class="pair"><small>'+a+'</small><b>'+b+'</b></div>',row=(a,b)=>'<div class="row">'+a+b+'</div>',box=s=>'<div class="box">'+s+'</div>',grid=(s,c='')=>'<div class="grid '+c+'">'+s+'</div>',art=(title,s,extra='')=>'<article>'+row('<h2>'+title+'</h2>',extra)+s+'</article>',table=(headers,rows)=>'<div class="scroll"><table><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+(rows.length?'':'<p class="foot">暂无记录</p>'),dt=t=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—',num=(x,u='')=>x==null?'—':Number(x.toFixed(1))+u,bytes=n=>{if(n==null)return '—';let i=0;while(n>=1000&&i<4){n/=1000;i++}return Number(n.toFixed(2))+' '+['B','KB','MB','GB','TB'][i]},speed=n=>n==null?'—':bytes(n)+'/s',bar=(n,col)=>'<div class="track"><i style="width:'+Math.min(n||0,100)+'%;background:'+col+'"></i></div>',metric=(a,b,c='')=>'<div><small>'+a+'</small><div class="big '+c+'">'+b+'</div></div>',online=d=>d?.ok&&d.enabled&&Date.now()/1000-d.t<Math.max(150,d.interval*2+30)
+function hbText(k){let h=A.hb?.[k];if(!h)return '';let sec=Math.max(0,Math.round(Date.now()/1000-h[0]));return pair('公网心跳',sec<180?tag(sec+' 秒前'):tag('超时 '+Math.floor(sec/60)+' 分钟','warn'))}
+function syncThemeBtn(){const dark=document.documentElement.dataset.theme==='dark';$('#themeBtn').textContent=dark?'☀ 浅色':'🌙 深色'}
+function toggleTheme(){const dark=document.documentElement.dataset.theme!=='dark';if(dark)document.documentElement.dataset.theme='dark';else delete document.documentElement.dataset.theme;localStorage.setItem('observe_theme',dark?'dark':'light');syncThemeBtn()}
+syncThemeBtn()
+function chart(d,fields,max){
+let h=d.hist.filter(x=>Date.now()/1000-x[0]<range*60)
+return '<svg class="chart" viewBox="0 0 500 100" preserveAspectRatio="none">'+[0,25,50,75,99].map(y=>'<path d="M0 '+y+'H500" stroke="var(--grid-line)"/>').join('')+fields.map((i,j)=>{let path='',prev=0;for(let r of h){if(r[i]==null){prev=0;continue}path+=(r[0]-prev>Math.max(95,d.interval*1.6)?'M':'L')+(500-500*(Date.now()/1000-r[0])/(range*60))+' '+(98-96*r[i]/max);prev=r[0]}return '<path d="'+path+'" fill="none" stroke="'+['var(--blue)','var(--green)'][j]+'" stroke-width="2.3" vector-effect="non-scaling-stroke"/>'}).join('')+'</svg>'+row('<small>'+range+' 分钟前</small>','<small>现在</small>')}
+let groupFilter='',storageId='ecs'
+const allDevices=()=>Object.values(A.devices),groups=()=>[...new Set(allDevices().filter(x=>!x.archived).map(x=>x.group))],radios=()=>Object.keys(D).filter(k=>D[k].kind==='OpenWrt'||D[k].wifi?.length)
+function fleetBar(){
+return '<div class="row foot"><div class="tools"><select aria-label="设备分组" onchange="groupFilter=this.value;render()"><option value="">全部分组</option>'+groups().map(g=>'<option '+(groupFilter===g?'selected':'')+'>'+E(g)+'</option>').join('')+'</select><button onclick="manage()">设备管理</button></div><button class="primary" onclick="editDevice()">＋ 添加 SSH 设备</button></div>'}
+function openPanel(title,content){
+let dlg=$('#fleet');dlg.innerHTML=row('<h2>'+title+'</h2>','<button onclick="closePanel()">关闭</button>')+'<hr>'+content+'<div id="notice" class="txt foot" role="status"></div>'
+if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
+function closePanel(){$('#fleet').close();loadData()}
+function actionButton(k,op,t){return '<button data-key="'+k+'" data-op="'+op+'" onclick="operate(this.dataset.key,this.dataset.op)">'+t+'</button>'}
+function manage(){
+openPanel('设备管理','<div class="tools"><button class="primary" onclick="editDevice()">＋ 添加 SSH 设备</button><small>编辑分组可新建分组或移动设备</small></div>'+allDevices().sort((a,b)=>a.archived-b.archived||a.group.localeCompare(b.group)).map(x=>{
+let k=x.id,d=D[k],btn=(op,t)=>actionButton(k,op,t)
+return '<article>'+row('<b>'+E(x.name)+'</b>',tag(x.archived?'已移除':!x.enabled?'已暂停':online(d)?'运行中':'等待采集',online(d)?'':'muted'))+'<p class="txt">'+E(x.group)+' · '+E(d?.kind||'自动识别')+' · '+x.interval+' 秒 · '+E(k==='ecs'?'本机':x.user+'@'+x.host+':'+x.port)+'</p><div class="tools foot">'+(x.archived?btn('restore','恢复')+(x.legacy?'':btn('purge','彻底删除')):btn('edit','编辑')+(!x.legacy?btn('install','接入脚本'):'')+btn('test','测试连接')+(x.enabled?btn('pause','暂停'):btn('resume','启用'))+(k==='ecs'?'':btn('archive','移除')))+'</div></article>'}).join(''))}
+const rules={busy:'CPU %',ram:'内存 %',disk:'卷占用 %',hot:'热区 °C',drive:'硬盘 °C',loss:'丢包 %',latency:'延迟 ms',quota:'发送 GB（ECS）',offline_checks:'离线次数',high_checks:'超限次数'}
+function editDevice(k){
+let x=A.devices[k]||{name:'',group:groupFilter||'默认',host:'',user:'',port:22,interval:60,limits:{}}
+let input=(key,title,val,extra='')=>'<label>'+title+'<input name="'+key+'" value="'+E(val)+'" '+extra+'></label>'
+openPanel(k?'编辑设备':'添加 SSH 设备','<form id="devForm">'+grid(input('name','设备名称',x.name,'required maxlength=48')+input('group','分组 · 可直接输入新名称',x.group,'required list=glist maxlength=48')+(k==='ecs'?'':input('host','SSH 地址',x.host,'required autocomplete=off')+input('user','SSH 用户',x.user,'required autocomplete=off')+input('port','端口',x.port,'type=number min=1 max=65535 required'))+input('interval','采集间隔（秒）',x.interval,'type=number required min=30 max=86400'))+'<datalist id=glist>'+groups().map(g=>'<option value="'+E(g)+'">').join('')+'</datalist><hr><h3>独立阈值</h3><p>留空继承系统设置。连续次数按本机采样间隔计算。</p>'+grid(Object.entries(rules).filter(([key])=>key!=='quota'||k==='ecs').map(([key,t])=>input(key,t,x.limits[key]??'','type=number step=any placeholder="'+(A.limits[key]??'继承')+'"')).join(''),'three')+'<p class="banner">'+(k?'更换 SSH 地址或账号后需重新测试并启用。':'保存后生成独立密钥。在目标 Linux 或 OpenWrt 上以所填账号运行接入脚本，再测试并核对指纹。无需提交密码。')+'</p><div class="tools foot"><button class="primary">保存设备</button><button type="button" onclick="manage()">返回列表</button></div></form>')
+$('#devForm').onsubmit=async e=>{e.preventDefault();let data=Object.fromEntries(new FormData(e.target));data.limits={};for(let f in rules)if(f in data)data.limits[f]=data[f];let res=await mutation({op:'save',id:k||'',...data});if(res){await loadData();groupFilter='';if(k)manage();else operate(res.id,'install')}}}
+async function mutation(data){
+let n=$('#notice');n.textContent='处理中…'
+try{let r=await fetch('/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});let x=await r.json();if(!r.ok)throw Error(x.error);n.textContent='已完成';return x}catch(e){n.textContent='操作失败 · '+e.message}}
+async function operate(id,op){
+if(op==='edit')return editDevice(id)
+if(op==='archive'&&!confirm('移除后暂停监控，保留历史和密钥，可从列表恢复。继续？'))return
+if(op==='purge'&&!confirm('永久删除此设备的本地密钥、采样、流量和事件？目标机上的授权行需要另行移除。'))return
+let x=await mutation({id,op});if(!x)return
+if(op==='install'){
+ openPanel('接入 · '+E(A.devices[id].name),'<p>在目标机以配置的 SSH 用户执行以下脚本。仅安装固定只读命令与公钥，不会上传私钥。首次连接后请核对主机指纹。</p><textarea readonly id="installCode"></textarea><div class="tools"><button onclick="copyCode()">复制脚本</button>'+actionButton(id,'test','测试连接')+'<button onclick="manage()">返回列表</button></div>')
+ $('#installCode').value=x.script;return}
+await loadData()
+if(op==='test'){openPanel('连接成功','<h3 class="green">'+E(x.result)+'</h3><p class="txt">'+E(x.fingerprint)+'</p><div class="tools foot">'+(!A.devices[id].enabled?actionButton(id,'resume','确认指纹并启用'):'')+'<button onclick="manage()">返回列表</button></div>');return}
+manage()}
+function copyCode(){let e=$('#installCode');e.select();$('#notice').textContent=document.execCommand('copy')?'已复制':'请手动复制选中内容'}
+function diskSwitch(){return '<div class="tools foot"><select aria-label="存储设备" onchange="storageId=this.value;render()">'+Object.entries(D).map(([k,d])=>'<option value="'+k+'" '+(storageId===k?'selected':'')+'>'+E(d.name)+'</option>').join('')+'</select></div>'}
+
+function overview(){
+if(!groups().includes(groupFilter))groupFilter=''
+let subset=Object.entries(D).filter(([k,d])=>!groupFilter||d.group===groupFilter)
+if(!subset.some(([k])=>k===device))device=subset[0]?.[0]
+let cards=subset.map(([k,d])=>'<div role="button" tabindex="0" onkeydown="if(event.key===&quot;Enter&quot;)this.click()" onclick="device=\''+k+'\';render()" class="box device '+(k===device?'selected':'')+'">'+row('<div class="tools"><span class="ico">'+icon(d.kind==='OpenWrt'?2:1)+'</span><div><h3>'+d.name+'</h3><small>'+E(d.group)+' · '+E(d.ip)+'</small></div></div>',online(d)?d.active.length?tag('告警','warn'):tag('在线'):d.enabled?tag('离线','warn'):tag('暂停','muted'))+(online(d)?[['CPU','busy'],['内存','ram'],['最高盘占用','used']].map(([t,f],i)=>pair(t,num(d[f],'%'))+bar(d[f],d[f]>=A.limits[f==='used'?'disk':f]?'#e67633':['#3864e4','#0ca992','#8595ae'][i])).join('')+pair('↓ '+speed(d.rx),'↑ '+speed(d.tx))+pair('温度 '+num(d.hot,'°C'),'运行 '+(d.uptime[0]<86400?Math.floor(d.uptime[0]/3600)+' 小时':Math.floor(d.uptime[0]/86400)+' 天'))+hbText(k):'<p>上次采集 '+dt(d.t)+'</p>'+hbText(k))+'</div>').join('')
+let d=D[device];if(!d?.ok)return fleetBar()+grid(cards,'four')
+let max=Math.max(1,...d.hist.flatMap(x=>x.slice(3)))
+return fleetBar()+grid(cards,'four')+art(d.name+' · 实时趋势',grid(box(row('<b>资源使用率</b>','<small><span class="blue">● CPU</span>　<span class="green">● 内存</span></small>')+chart(d,[1,2],100))+box(row('<b>网络速率</b>','<small><span class="blue">● 接收</span>　<span class="green">● 发送</span>　峰值 '+speed(max)+'</small>')+chart(d,[3,4],max))),'<select onchange="range=+this.value;render()">'+[30,60,360].map(x=>'<option '+(range===x?'selected':'')+' value="'+x+'">'+(x===30?'30 分钟':x/60+' 小时')+'</option>').join('')+'</select>')+
+'<div class="detail">'+art('设备信息',pair('主机 / 架构',E(d.host.slice(0,2).join(' · ')))+pair('内核',E(d.host[2]))+pair('运行时长',Math.floor(d.uptime[0]/86400)+' 天 '+Math.floor(d.uptime[0]%86400/3600)+' 小时')+pair('负载 1 / 5 / 15 分钟',E(d.load.slice(0,3).join(' / ')))+pair('内存已用 / 总计',bytes((d.mem[0]-d.mem[1])*1024)+' / '+bytes(d.mem[0]*1024))+pair('Swap',bytes((d.mem[2]-d.mem[3])*1024)+' / '+bytes(d.mem[2]*1024))+(d.nat?pair('连接跟踪',E(d.nat.join(' / '))):'')+(d.leases?pair('DHCP 租约',E(d.leases[0])):'')+(A.hb?.[device]?pair('最近公网心跳',dt(A.hb[device][0])+' ('+E(A.hb[device][1])+')'):'')+pair('最后采集',dt(d.t)))+art('内存占用前五',table('进程|常驻内存',d.proc.map(p=>[E(p.slice(p.indexOf(' ')+1)),bytes(parseInt(p)*1024)])))+'</div>'+volumes(d)+(d.container.length?art('容器',table('名称|运行状态',d.container.map(p=>[E(p.split(' ')[0]),tag(p.slice(p.indexOf(' ')+1),p.includes(' Up ')&&!p.includes('unhealthy')?'':'warn')]))):'')}
+function volumes(d){return art('存储卷',table('路径|已用|总量|占用率',Object.entries(d.disk).map(([k,[n,u,p]])=>['<b>'+E(k)+'</b>',bytes(u*1024),bytes(n*1024),'<div style="min-width:100px">'+p+'%'+bar(p,p>=A.limits.disk?'#e67633':'#3864e4')+'</div>'])))}
+function storage(){
+if(!D[storageId])storageId=Object.keys(D)[0];return diskSwitch()+storageBody()}
+function storageBody(){let d=D[storageId];if(!d?.ok)return art('等待设备数据','<p>暂无最新存储数据</p>')
+let test=x=>x?tag(x[0]==='Completed without error'?'通过':x[0],x[0]==='Completed without error'?'':'warn')+'<p>通电 '+E(x[1])+' h 时</p>':tag('无记录','muted')
+return (d.pool||[]).map(p=>{
+let m=p.scan.match(/repaired (\S+) in (.+?) with (\d+) errors? on (.*)/),ok=p.status==='ONLINE'&&p.counts.every(x=>x==='0')&&p.errors.includes('No known')
+return art('ZFS Scrub · '+E(p.devices.join(', ')),'<p class="txt">'+E(p.pool)+'</p>'+(m?grid([['最近完成',E(new Date(m[4]+' GMT+0800').toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}))],['耗时',E(m[2])],['修复量',E(m[1])],['校验错误',E(m[3])]].map(([a,b])=>box('<small>'+a+'</small><div class="num">'+b+'</div>')).join(''),'four'):'<p class="banner">'+E(p.scan||'未找到校验记录')+'</p>')+pair('读取 / 写入 / 校验错误',E(p.counts.join(' / ')))+(!ok?'<p>'+E(p.errors)+'</p>':''),tag(ok?'池在线':p.status,ok?'':'warn'))}).join('')+art('SMART · 全部硬盘',table('设备 / 型号|健康|温度|通电时长|最近短测|最近长测|重映射 / 待处理 / 离线不可校正', (d.smart||[]).map(x=>{
+let extra=(x.attrs?.['184']||x.attrs?.['187'])?'<p>184:'+E(x.attrs?.['184'])+' · 187:'+E(x.attrs?.['187'])+'</p>':''
+let health=x.sleep?tag('休眠','muted'):x.passed==null?tag('未知','muted'):!x.passed?tag('失败','warn'):x.baseline_warn?tag('历史坏道(基线)','amber'):tag('通过')
+return ['<b>'+E(x.dev)+'</b> · '+bytes(x.size)+'<p>'+E(x.model)+'</p>',health,num(x.temp,'°C'),num(x.hours,' h'),x.sleep&&!x.seen?tag('待读取','muted'):test(x.short),x.sleep&&!x.seen?tag('待读取','muted'):test(x.long),[5,197,198].map(k=>E(x.attrs?.[k])).join(' / ')+extra+(x.sleep?'<p>'+ (x.seen?'缓存 '+dt(x.seen):'等待自然唤醒')+'</p>':'')]
+}))+'<p class="foot">短测与长测来自各盘自检日志，时间为当时的累计通电小时。休眠盘不会被主动唤醒。</p>',tag((d.smart||[]).length+' 块','muted'))+(d.btrfs?.length?art('Btrfs 存储卷 I/O 错误统计',table('挂载点|读取错误|写入错误|校验损坏|状态',d.btrfs.map(b=>['<b>'+E(b.mount)+'</b>',E(b.read),E(b.write),E(b.corrupt),b.write||b.corrupt?tag('异常','warn'):b.read?tag('历史错误(基线)','amber'):tag('正常')]))):'')+art('Linux RAID',grid(d.raid.map(r=>box(row(E(r),tag(r.includes('_')?'降级':'正常',r.includes('_')?'warn':'')))).join('')))+volumes(d)}
+function clients(){
+return radios().flatMap(k=>online(D[k])?(D[k].wifi||[]).map(x=>[k,...x]):[])}
+function macName(mac){return A.mac_names?.[String(mac||'').toLowerCase()]||''}
+async function setMacName(mac,name){
+ try{
+  let r=await fetch('/mac-names',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mac,name})})
+  if(!r.ok){alert('保存失败：请检查 MAC 格式（如 aa:bb:cc:dd:ee:ff）和名称长度');return false}
+  let x=await r.json();A.mac_names=x.mac_names||{};if(tab===2)updateList();return true
+ }catch{alert('提交失败，请检查网络连接');return false}
+}
+async function promptRename(mac,orig){
+ let cur=macName(mac)
+ let val=prompt('为 '+mac+' 设置自定义名称（留空可恢复原名 '+orig+'）：',cur||orig)
+ if(val===null)return
+ await setMacName(mac,val.trim())
+}
+async function addManualMac(){
+ let m=$('#newMac').value.trim(),n=$('#newMacName').value.trim()
+ if(!m||!n){alert('请填写 MAC 地址和自定义名称');return}
+ if(await setMacName(m,n)){$('#newMac').value='';$('#newMacName').value=''}
+}
+function siteTable(k){
+ let q=search.toLowerCase()
+ let rows=clients().filter(x=>{
+  if(x[0]!==k)return false
+  let m=x[2].toLowerCase(),cn=macName(m)
+  return (x.join(' ')+' '+cn).toLowerCase().includes(q)
+ }).sort((a,b)=>b[3]-a[3])
+ let status=online(D[k])?tag(rows.length+' 台','muted'):tag('离线','warn')
+ return art(D[k].name+' · 关联终端',online(D[k])?table('终端 / MAC|无线网络|局域网 IP|信号强度|接收 / 发送协商速率|操作',rows.map(([sk,dev,mac,sig,rx,tx,ip,name,ss])=>{
+  let m=mac.toLowerCase(),orig=['-','*'].includes(name)?'未命名设备':name,cn=macName(m)
+  let title=cn?'<b>'+E(cn)+'</b> '+tag('自定义','muted')+'<p>原名: '+E(orig)+' · '+E(m)+'</p>':'<b>'+E(orig)+'</b><p>'+E(m)+'</p>'
+  let ops=admin?'<div class="tools"><button class="sm" data-mac="'+E(m)+'" data-orig="'+E(orig)+'" onclick="promptRename(this.dataset.mac,this.dataset.orig)">重命名</button>'+(cn?'<button class="sm" data-mac="'+E(m)+'" onclick="setMacName(this.dataset.mac,\'\')">恢复原名</button>':'')+'</div>':'<small>仅管理入口可改</small>'
+  return [title,E(ss)+'<p>'+E(dev)+'</p>',E(ip),E(sig)+' dBm'+bar(Math.max(5,(+sig+100)*1.6),sig<-70?'#e67633':'#0ba282'),E(rx)+' / '+E(tx)+' Mbps',ops]
+ })):'<p class="foot">设备离线，暂无终端数据</p>',status)
+}
+function aliasManager(){
+ let all=clients(),map=new Map(all.map(x=>[x[2].toLowerCase(),x]))
+ let entries=Object.entries(A.mac_names||{}).sort((a,b)=>a[1].localeCompare(b[1],'zh-CN'))
+ let rows=entries.map(([m,cn])=>{
+  let hit=map.get(m),orig=hit?(['-','*'].includes(hit[7])?'未命名设备':hit[7]):'—'
+  let st=hit?tag('在线 · '+E(D[hit[0]]?.name||hit[0])):tag('离线','muted')
+  let ops=admin?'<div class="tools"><button class="sm" data-mac="'+E(m)+'" data-orig="'+E(orig)+'" onclick="promptRename(this.dataset.mac,this.dataset.orig)">修改</button><button class="sm" data-mac="'+E(m)+'" onclick="setMacName(this.dataset.mac,\'\')">恢复原名</button></div>':'—'
+  return ['<b>'+E(cn)+'</b>',E(m),st+(hit?'<p>原名: '+E(orig)+' · '+E(hit[6])+'</p>':''),ops]
+ })
+ let form=admin?'<div class="tools" style="margin-top:14px"><input id="newMac" placeholder="MAC 地址（如 aa:bb:cc:dd:ee:ff）"><input id="newMacName" placeholder="自定义设备名称"><button class="primary sm" style="padding:9px 14px" onclick="addManualMac()">添加 / 更新</button></div>':''
+ return art('重命名管理（绑定 MAC 地址）',table('自定义名称|MAC 地址|当前状态|操作',rows)+form,tag(entries.length+' 条','muted'))
+}
+function list(){
+ let sites=site==='all'||!radios().includes(site)?radios():[site]
+ return sites.map(siteTable).join('')+aliasManager()
+}
+function wifi(){
+ let ac=Object.keys(A.mac_names||{}).length
+ return grid(radios().map(k=>box(metric(D[k].name,online(D[k])?clients().filter(x=>x[0]===k).length+' 台':'离线','blue'))).join('')+box(metric('已重命名设备','<span id="aliasCnt">'+ac+'</span> 台','green')),'three')+
+ '<article><div class="row"><h2>筛选与搜索</h2><div class="tools"><select id="site" onchange="site=this.value;updateList()"><option value="all">全部站点（分 AP 显示）</option>'+radios().map(k=>'<option value="'+k+'">'+E(D[k].name)+'</option>').join('')+'</select><input id="query" placeholder="搜索名称、自定义名、IP、MAC、SSID" oninput="search=this.value;updateList()"></div></div></article><div id="list">'+list()+'</div>'
+}
+function updateList(){let el=$('#list');if(el)el.innerHTML=list();let ac=$('#aliasCnt');if(ac)ac.textContent=Object.keys(A.mac_names||{}).length}
+function links(){return grid(Object.values(A.links).map(l=>{
+let t=l.points.at(-1),fresh=t&&Date.now()/1000-t[0]<150
+return box(row('<h2>'+l.name+'</h2>',!fresh?tag('缺测','muted'):t[2]===t[1]?tag('无丢包'):tag('有丢包','warn'))+'<hr>'+metric('最新平均往返',fresh&&t[2]?num(t[3],' ms'):'—','blue')+'<div class="dots">'+l.points.map(([t,n,r,m])=>'<i title="'+dt(t)+' · '+r+'/'+n+' · '+num(m,'ms')+'" style="background:'+(r===n?'#21b499':r?'#efa44b':'#df5b4e')+'"></i>').join('')+'</div><small>最近 60 轮 · 绿 全收 / 黄 部分 / 红 全丢</small>'+pair('24h 平均延迟',num(l.avg,' ms'))+pair('24h 丢包率',num(l.loss,'%'))+pair('收到 / 发出',l.received+' / '+l.count)+pair('最后探测',dt(t?.[0]))) }).join(''),'three')+art('测量方式','<p class="foot">每分钟每条链路发出 4 个 ICMP 包。箭头表示发起方向，延迟为往返时间。仅统计实际发出的包，采集器离线期间无样本。</p>')}
+function traffic(){
+let months=[...new Set(A.traffic.map(r=>r[0].slice(0,7)))];if(!month)month=months[0]
+return art('按设备统计','<p>按采集接口统计。包含内网及隧道流量，不能等同于云账单。</p>','<select onchange="month=this.value;render()">'+months.map(m=>'<option '+(month===m?'selected':'')+'>'+m+'</option>').join('')+'</select>')+grid(Object.entries(D).map(([k,d])=>{
+let rows=A.traffic.filter(r=>r[0].startsWith(month)&&r[1]===k).reverse(),sum=i=>rows.reduce((s,r)=>s+r[i],0),max=Math.max(1,...rows.flatMap(r=>r.slice(2,4)))
+return box(row('<h2>'+d.name+'</h2>',tag(d.net?.[0]||'—','muted'))+grid(metric('↓ 接收',bytes(sum(2)),'blue')+metric('↑ 发送',bytes(sum(3)),'green'))+'<div class="bar">'+Array.from({length:new Date(+month.slice(0,4),+month.slice(5),0).getDate()},(_,i)=>{let r=rows.find(x=>+x[0].slice(-2)===i+1);return '<div title="'+(i+1)+' 日 '+(r?'↓ '+bytes(r[2])+' ↑ '+bytes(r[3]):'未采集')+'">'+(r?[2,3].map(n=>'<i style="height:'+Math.max(1,r[n]/max*100)+'%;background:'+(n===2?'#3864e4':'#0ba282')+'"></i>').join(''):'')+'</div>'}).join('')+'</div>'+row('<small>1 日</small>','<small>月末</small>')+pair('本月首个样本',dt(rows[0]?.[4]))+(k==='ecs'?pair('月发送提醒阈值',A.limits.quota+' GB')+bar(sum(3)/1e7/A.limits.quota,'#3864e4'):''))
+}).join(''))}
+function dnsView(){
+const nodes=Object.values(D).filter(d=>d.dns),all=nodes.flatMap(d=>d?.dns||[])
+const certs=all.filter(x=>x.proto==='https'),certOk=certs.filter(x=>x.cert_ok&&x.cert_days>=A.limits.cert_days).length
+const minDays=certs.reduce((m,x)=>x.cert_days!=null&&(m==null||x.cert_days<m)?x.cert_days:m,null)
+const badCnt=all.filter(x=>x.error||x.cert_ok===false||(x.cert_days!=null&&x.cert_days<A.limits.cert_days)||x.web_err).length
+const certCell=x=>{
+ if(x.proto!=='https')return tag('HTTP','muted')
+ if(x.cert_ok===false)return tag(x.cert_err||'证书异常','warn')
+ if(x.cert_days==null)return tag('未探测','muted')
+ let cls=x.cert_days<A.limits.cert_days?'warn':x.cert_days<30?'amber':''
+ return tag('剩余 '+num(x.cert_days,' 天'),cls)+'<p>到期 '+dt(x.cert_exp).slice(0,10)+'</p>'
+}
+const webCell=x=>{
+ if(x.web_err)return tag(x.web_err,'warn')
+ if(x.http_code!=null)return tag('HTTP '+x.http_code)+'<p>'+E(x.web_ms)+' ms</p>'
+ return tag('待探测','muted')
+}
+const sumCell=x=>{
+ if(x.error)return tag('DNS '+x.error,'warn')
+ if(x.cert_ok===false)return tag('证书异常','warn')
+ if(x.cert_days!=null&&x.cert_days<A.limits.cert_days)return tag('证书将到期','warn')
+ if(x.web_err)return tag('Web 异常','warn')
+ return tag('正常')
+}
+return grid(box(metric('DNS 匹配',all.filter(x=>!x.error).length+' / '+all.length,'green'))+box(metric('HTTPS 证书正常',certOk+' / '+certs.length,certOk===certs.length?'green':'red'))+box(metric('最短证书剩余',minDays!=null?num(minDays,' 天'):'—',minDays!=null&&minDays<A.limits.cert_days?'red':'blue'))+box(metric('异常项',badCnt,badCnt?'red':'green')),'four')+
+'<div class="banner">ECS 每分钟经公网 IPv6 执行 AAAA 比对、严格 TLS 证书校验与端到端 HTTP 探测。剩余有效期低于 '+A.limits.cert_days+' 天或服务不可达将自动告警。</div>'+
+nodes.map(d=>art(E(d.name),d?.dns?'<p class="txt">设备公网 IPv6　'+E(d.global6?.join(', ')||'离线/未读取')+'</p>'+table('域名|对应服务|解析结果 (AAAA)|HTTPS 证书|Web 状态|综合状态',d.dns.map(x=>['<b>'+E(x.domain)+'</b><p>'+E((x.proto||'https').toUpperCase())+':'+E(x.port)+'</p>',E(x.label),E(x.values.join(', ')||'—'),certCell(x),webCell(x),sumCell(x)])):tag('等待有效样本','muted'),'<small>'+dt(d?.t)+'</small>')).join('')+
+'<p class="foot">证书校验采用严格公网 CA 与域名匹配。未纳入：mt 后端不可用，n、mo 无明确映射。</p>'}
+function events(){return art('邮件投递',row('<div class="tools">'+tag(A.mail?'已启用':'未启用',A.mail?'':'muted')+'待发送 '+A.pending+' 封</div>','<a href="#settings">配置通知 →</a>')+'<p class="foot">日报包含昨日设备采集情况、资源峰值、流量、网络质量、域名证书与告警记录。</p>','<button onclick="preview()">查看昨日日报</button>')+'<div id="preview" class="txt"></div>'+art('当前异常',Object.values(D).flatMap(d=>d.active.map(x=>'<div class="banner">'+d.name+' · '+E(x)+'</div>')).join('')||'<p class="foot">没有触发中的告警</p>')+art('最近 50 条事件',table('发生时间|类型|设备与事件',A.events.map(([t,m])=>[dt(t),tag(m.split(' · ')[0],m.startsWith('恢复')?'':'warn'),E(m.split(' · ').slice(1).join(' · '))])))}
+async function preview(){let r=await fetch('/report');$('#preview').innerHTML=art('日报预览','<p class="txt">'+E(await r.text())+'</p>')}
+const fields={busy:'CPU (%)',ram:'内存 (%)',disk:'卷占用 (%)',hot:'热区温度 (°C)',drive:'硬盘温度 (°C)',loss:'单轮丢包 (%)',latency:'平均延迟 (ms)',quota:'ECS 月发送 (GB)',cert_days:'证书到期提醒 (天)'}
+function settings(){if(!admin)return art('受保护的配置入口','<div class="banner">请从本机管理端口进入设置。</div>')+art('生效中的阈值',grid(Object.entries(fields).map(([k,t])=>box(metric(t,A.limits[k]))).join(''),'four'))
+return '<div id="form">正在读取设置…</div>'}
+let pub,issued
+function protect(data){
+ const key=nacl.box.keyPair(),nonce=nacl.randomBytes(24)
+ const raw=new TextEncoder().encode(JSON.stringify({...data,issued}))
+ const enc=nacl.box(raw,nonce,Uint8Array.from(atob(pub),c=>c.charCodeAt(0)),key.secretKey)
+ const b64=a=>btoa(String.fromCharCode(...a))
+ return JSON.stringify({public:b64(key.publicKey),payload:b64([...nonce,...enc])})
+}
+async function form(){
+let r=await fetch('/settings');if(!r.ok||!$('#form'))return
+let c=await r.json(),m=c.smtp;pub=c.public;issued=c.issued
+let input=(id,l,v,type='number')=>'<label>'+l+'<input id="'+id+'" type="'+type+'" step="any" value="'+E(v)+'"></label>',check=(id,l,v)=>'<label class="tools" style="flex-direction:row"><input type="checkbox" id="'+id+'" '+(v?'checked':'')+'>'+l+'</label>'
+$('#form').innerHTML=(local?'':'<p class=banner>建议在手机上开启 Tailscale 直连后再操作。配置提交已加密，HTTP 登录仍需可信网络。</p>')+art('告警阈值',grid(Object.entries(fields).map(([k,t])=>input(k,t,c.limits[k])).join(''),'four')+grid(input('offline_checks','连续采集失败次数',c.offline_checks)+input('high_checks','连续超限次数',c.high_checks)+input('days','采样保留天数（2–90）',c.days),'three')+'<hr>'+input('containers','NAS 关键容器（英文逗号分隔）',c.nas.containers.join(', '),'text')+'<p class="foot">降低保留天数后，下一轮会清除超期样本。SMART 恶化、阵列降级、证书异常及 ZFS 异常立即告警。</p>')+art('SMTP 邮件',grid(input('host','服务器',m.host,'text')+input('port','端口',m.port)+'<label>加密<select id="security"><option value="ssl">SSL / TLS</option><option value="starttls">STARTTLS</option></select></label>','three')+grid(input('username','登录名',m.username,'text')+input('password',m.stored?'授权码（留空保留已保存授权码）':'授权码','','password')+input('sender','发件地址',m.sender,'email')+input('recipients','收件地址（英文逗号分隔）',m.recipients.join(', '),'text')),check('enabled','启用邮件',m.enabled))+art('每日运行报告',grid(input('hour','北京时间发送整点（0–23）',c.hour)+'<p>每天发送前一自然日的汇总。需同时启用邮件。</p>'),check('daily','每天发送',c.daily))+'<article class="row"><div class="tools"><button class="primary" onclick="save(false)">保存设置</button><button onclick="save(true)">发送测试邮件</button></div><b id="feedback"></b></article>'
+$('#security').value=m.security}
+async function save(test){
+let v=k=>$('#'+k).value,b=k=>$('#'+k).checked
+if(test&&!confirm('向 '+v('recipients')+' 发送测试邮件？本次不保存设置。'))return
+let data={test,daily:b('daily'),limits:{},smtp:{enabled:b('enabled')}}
+for(let k of ['hour','days','offline_checks','high_checks','containers'])data[k]=v(k)
+for(let k in fields)data.limits[k]=v(k)
+for(let k of ['host','port','security','username','password','sender','recipients'])data.smtp[k]=v(k)
+let f=$('#feedback');f.textContent='处理中…'
+try{let r=await fetch('/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:protect(data)}),x=await r.json()
+f.textContent=r.ok?(test?'测试邮件已提交':'已保存，下次采集生效'):x.error==='password'?'请重新输入授权码':x.error==='invalid'?'请检查邮箱、端口及数值范围':'操作失败 · '+x.error
+if(r.ok&&!test)$('#password').value=''}catch{f.textContent='提交失败，请刷新页面并检查网络'}}
+function render(){
+if(!A)return
+tab=Math.max(0,tabs.indexOf(location.hash.slice(1)))
+$('nav').innerHTML=pages.map((p,i)=>'<a class="'+(tab===i?'on':'')+'" href="#'+tabs[i]+'">'+icon(i===7?3:i)+p+'</a>').join('')
+$('h1').textContent=pages[tab]
+$('#view').innerHTML=[overview,storage,wifi,links,traffic,events,settings,dnsView][tab]()
+if(tab===2){$('#query').value=search;$('#site').value=site}
+if(tab===6&&admin)form()
+}
+async function loadData(){try{let r=await fetch('/data');if(!r.ok)throw Error();A=await r.json();D=A.data
+let n=Object.values(D).filter(online).length
+$('#stamp').textContent='最近采集 '+dt(Math.max(...Object.values(D).map(d=>d.t)))
+$('#live').innerHTML=tag(n+' / '+Object.keys(D).length+' 在线',n===Object.keys(D).length?'':'warn')
+$('#message').textContent=''
+if(!$('#form input')&&!$('#preview article')&&!['query','newMac','newMacName'].includes(document.activeElement?.id))render()
+}catch(e){console.error(e);$('#message').textContent='刷新失败，请检查连接。'}}
+window.onhashchange=()=>{render();scrollTo(0,0)}
+loadData();setInterval(loadData,30000)
+</script></html>

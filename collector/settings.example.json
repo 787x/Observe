@@ -1,0 +1,25 @@
+{
+  "days": 30,
+  "offline_checks": 3,
+  "high_checks": 5,
+  "limits": {
+    "busy": 90,
+    "ram": 90,
+    "hot": 80,
+    "disk": 85
+  },
+  "nas": {
+    "containers": []
+  },
+  "ecs": {},
+  "smtp": {
+    "enabled": false,
+    "host": "",
+    "port": 465,
+    "security": "ssl",
+    "username": "",
+    "password": "",
+    "sender": "",
+    "recipients": []
+  }
+}

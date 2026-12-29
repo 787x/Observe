@@ -1,0 +1,13 @@
+[Unit]
+Description=Observe V2 service control helper
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/observe/network.env
+ExecStart=/usr/bin/python3 -I -S -B /opt/observe/current/helpers/svcctl/svcctl.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=yes
+RuntimeMaxSec=25
+TimeoutStopSec=5

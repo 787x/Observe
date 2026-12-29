@@ -1,0 +1,12 @@
+[Unit]
+Description=Report Observe TLS renewal failure
+After=observe.service
+[Service]
+Type=oneshot
+User=observe
+EnvironmentFile=/etc/observe/runtime.env
+WorkingDirectory=@DATA@
+ExecStart=/usr/bin/python3 -I /opt/observe/current/platform/backend/renew-alert.py
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077

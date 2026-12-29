@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe numeric job socket
+[Socket]
+ListenStream=/run/observe-numeric.sock
+SocketGroup=observe-work
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+TriggerLimitBurst=120
+[Install]
+WantedBy=sockets.target

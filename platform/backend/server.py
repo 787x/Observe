@@ -1,0 +1,176 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import observe_config as cfg_env
+import flask as f,sqlite3,os,time,secrets,hashlib,hmac,json,requests,pyotp,io,qrcode
+from pathlib import Path
+if cfg_env.env.get('OBSERVE_PLATFORM_DATA_DIR'):
+ path=Path(cfg_env.env['OBSERVE_PLATFORM_DATA_DIR'])
+ path.mkdir(parents=True,exist_ok=True)
+ os.chdir(path)
+class Request(f.Request):
+ @property
+ def max_content_length(self):
+  if self.endpoint=='github':return 2097152
+  return 8388608 if self.endpoint=='files' else 32768
+_dist_dir=Path(__file__).resolve().parent/'dist'
+if not _dist_dir.is_dir():_dist_dir=Path(__file__).resolve().parent.parent/'frontend'/'dist'
+app=f.Flask(__name__,static_folder=str(_dist_dir/'assets'),static_url_path='/assets')
+app.request_class=Request
+def db():
+ if 'db' not in f.g:
+  f.g.db=sqlite3.connect('platform.db',isolation_level=None)
+  f.g.db.row_factory=sqlite3.Row
+ return f.g.db
+@app.teardown_appcontext
+def close(err):
+ if 'db' in f.g:f.g.db.close()
+def sql(q,*args):return db().execute(q,args)
+with app.app_context():
+ db().executescript("""
+ create table if not exists prefs(k text primary key,v text);
+ create table if not exists sessions(id text primary key,until integer);
+ create table if not exists logs(t integer,event text);
+ create table if not exists projects(id integer primary key autoincrement,name text unique);
+ create table if not exists clients(id integer primary key autoincrement,p integer,name text,scope text,digest text unique,unique(p,name));
+ insert or ignore into projects values(1,'基础设施');
+ """)
+def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+def get(k):
+ r=sql('select v from prefs where k=?',k).fetchone()
+ return r[0] if r else ''
+def put(k,v):sql('insert or replace into prefs values(?,?)',k,v)
+def log(e):sql('insert into logs values(?,?)',int(time.time()),e)
+def rows(q,*args):return [dict(r) for r in sql(q,*args)]
+def password():return Path(os.environ['CREDENTIALS_DIRECTORY']+'/observe').read_text().strip()
+def otp(code):
+ secret=get('totp')
+ if not secret:return True
+ t=int(time.time())//30
+ if pyotp.TOTP(secret).verify(code) and sql("update prefs set v=? where k='last' and cast(v as integer)<?",str(t),t).rowcount:return True
+ return sql("delete from prefs where k=?",'recover-'+digest(code)).rowcount==1
+import security
+security.install(globals())
+@app.after_request
+def headers(r):
+ r.headers.update({'Cache-Control':'no-store','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; connect-src 'self' http: https:; script-src 'self'; script-src-attr 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
+ return r
+@app.before_request
+def check():
+ r=f.request
+ if r.endpoint in ('oauth','data_rows','files','github','pulse','agent_poll','trigger_flow','mcp'):return
+ security.gate()
+ if r.method=='POST':
+  if not r.is_json or r.headers.get('Origin') not in cfg_env.ORIGINS:f.abort(403)
+ if r.endpoint=='query':return
+ if not r.path.startswith('/api/') or r.path in ['/api/login','/api/v1/status']:return
+ f.g.sid=digest(r.headers.get('X-Session',''))
+ if not sql('select 1 from sessions where id=? and until>? and zone=?',f.g.sid,time.time(),security.zone()).fetchone():f.abort(401)
+ security.sensitive()
+@app.get('/')
+def home():return f.send_file(_dist_dir/'index.html')
+@app.get('/<filename>')
+def classic_asset(filename):
+ if filename not in {'classic.css','theme.js','monitor.js','nacl.js','share.html','share.js'}:f.abort(404)
+ return f.send_from_directory(_dist_dir,filename)
+
+@app.route('/api/monitor/<path_name>',methods=['GET','POST'])
+def monitor(path_name):
+ methods={'GET':{'data','report','settings'},'POST':{'devices','settings','mac-names'}}
+ if path_name not in methods.get(f.request.method,set()):f.abort(404)
+ base=f'http://127.0.0.1:{cfg_env.ADMIN}'
+ try:
+  r=requests.request(f.request.method,base+'/'+path_name,auth=('admin',password()),
+    headers={'Origin':base,'Content-Type':'application/json'},data=f.request.get_data(),timeout=26,allow_redirects=False)
+ except requests.RequestException:f.abort(503)
+ if f.request.method=='POST':log('监控管理 '+path_name+' · '+str(r.status_code))
+ return f.Response(r.content,status=r.status_code,mimetype='text/plain' if path_name=='report' else 'application/json')
+
+def data():
+ try:
+  r=requests.get(f'http://127.0.0.1:{cfg_env.COLLECTOR}/data',auth=('admin',password()),timeout=6);r.raise_for_status();return r.json()
+ except requests.RequestException:f.abort(503)
+@app.get('/api/dashboard')
+def dashboard():
+ a=data()
+ try:
+  history=json.loads(Path('/run/observe-history/history.json').read_text())
+  if time.time()-history['time']<180:
+   for k,l in a['links'].items():l['history']=history['links'].get(k,{})
+ except (OSError,ValueError,KeyError):pass
+ return dict(traffic=a['traffic'],aliases=a['mac_names'],limits=a['limits'],security=security.info(),data=a['data'],events=a['events'][:8],links=a['links'],projects=rows('select * from projects'),clients=rows('select id,p,name,scope,digest is not null as active from clients'),logs=rows('select * from logs order by rowid desc limit 20'),layout=json.loads(get('layout') or 'null'),otp=bool(get('totp')))
+@app.get('/api/v1/status')
+def status():
+ return endpoints.query(f.request.args.get('project',type=int),None)
+@app.post('/api/action')
+def action():
+ x=f.request.json;op=x['op'];name=str(x.get('name','')).strip();i=x.get('id')
+ if op in ['project','client'] and not 1<=len(name)<=48:f.abort(400)
+ try:
+  if op=='logout':sql('delete from sessions where id=?',f.g.sid)
+  elif op=='layout':put('layout',json.dumps(x['value']))
+  elif op=='project':sql('insert into projects(name) values(?)',name)
+  elif op=='client':
+   if not sql('select 1 from projects where id=?',i).fetchone():f.abort(404)
+   sql('insert into clients(p,name,scope) values(?,?,?)',i,name,'status' if x.get('status') else 'none')
+  elif op=='issue':
+   token=secrets.token_urlsafe(32)
+   if not sql('update clients set digest=? where id=?',digest(token),i).rowcount:f.abort(404)
+   log('签发应用密钥 #'+str(int(i)));return dict(secret=token)
+  elif op=='revoke':sql('update clients set digest=null where id=?',i)
+  elif op=='remove':
+   sql('delete from grants where client=? and exists(select 1 from clients where id=? and digest is null)',i,i)
+   if sql('delete from clients where id=? and digest is null',i).rowcount:
+    for table in ['permissions','tokens','signing']:sql('delete from '+table+' where c=?',i)
+    for table in ['roles','buckets']:business.q('delete from '+table+' where c=?',i)
+  elif op=='drop':
+   if sql('select 1 from instances where p=?',i).fetchone() or business.occupied(i) or events.occupied(i) or execution.occupied(i) or flows.occupied(i):f.abort(409)
+   if sql('select 1 from routes where p=?',i).fetchone():f.abort(409)
+   if not sql('delete from projects where id=? and id<>1 and not exists(select 1 from clients where p=?)',i,i).rowcount:f.abort(409)
+   sql('delete from grants where project=?',i)
+  elif op=='enroll' and not get('totp'):
+   import base64
+   s=pyotp.random_base32();put('pending'+f.g.sid,s);buf=io.BytesIO()
+   qrcode.make(pyotp.TOTP(s).provisioning_uri('admin',issuer_name='Observe V2')).save(buf,format='PNG')
+   return dict(qr='data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode(),seed=s)
+  elif op=='confirm' and not get('totp'):
+   s=get('pending'+f.g.sid)
+   if not s or not pyotp.TOTP(s).verify(x['code']):f.abort(400)
+   db().execute('begin immediate')
+   if get('totp'):f.abort(409)
+   put('totp',s);put('last',str(int(time.time())//30))
+   codes=[secrets.token_hex(8) for _ in range(6)]
+   for code in codes:put('recover-'+digest(code),'1')
+   sql("delete from prefs where k like 'pending%'");sql('delete from sessions where id<>?',f.g.sid);log('启用动态验证码');db().commit()
+   return dict(secret='恢复码（每个仅用一次）\n'+'\n'.join(codes))
+  else:f.abort(400)
+ except sqlite3.IntegrityError:f.abort(409)
+ log(dict(logout='退出登录',project='创建项目',client='添加应用',layout='更新布局',revoke='撤销密钥',remove='删除应用',drop='删除项目')[op])
+ return dict(ok=True)
+
+import access
+access.init(globals())
+import endpoints
+endpoints.init(globals())
+app.after_request(endpoints.audit)
+
+import business
+business.init(globals())
+
+import events
+events.init(globals())
+
+import execution
+execution.init(globals())
+
+import flows
+flows.init(globals())
+
+import mcp_gateway
+mcp_gateway.init(globals())
+
+import home
+home.init(globals())
+
+import services
+services.init(globals())

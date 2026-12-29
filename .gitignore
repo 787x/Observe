@@ -1,1 +1,24 @@
+# Private original repository archive
 ecs/
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# Local databases & runtime data
+*.db
+*.db-wal
+*.db-shm
+
+# Local environment & secrets
+.env
+*.pem
+*.key
+
+# Temporary screenshots
+panel*.png
+network*.png

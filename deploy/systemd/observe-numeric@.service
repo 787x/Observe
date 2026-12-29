@@ -1,0 +1,33 @@
+[Unit]
+Description=Isolated Observe numeric job
+[Service]
+DynamicUser=true
+ExecStart=/usr/bin/python3 -I -S -B /opt/observe/current/helpers/numeric/numeric.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+InaccessiblePaths=-/etc/observe -/var/lib/private -@DATA@ -@PLATFORM@
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@network-io @mount @privileged @reboot
+SystemCallErrorNumber=EPERM
+MemoryDenyWriteExecute=yes
+LimitCPU=1
+LimitAS=67108864
+LimitCORE=0
+TasksMax=1
+MemoryMax=80M
+RuntimeMaxSec=3
+TimeoutStopSec=1

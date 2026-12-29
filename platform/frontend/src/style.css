@@ -1,0 +1,28 @@
+body [hidden]{display:none!important}
+@media(min-width:1001px){
+ #monitor aside{overflow-y:auto;display:flex;flex-direction:column}
+ #monitor aside footer{position:static;margin-top:auto;padding-top:10px}
+ #monitor nav a:nth-child(1){border-bottom:1px solid #384a62;margin-bottom:10px;padding-bottom:12px}
+ #monitor nav a:nth-child(10){border-top:1px solid #384a62;margin-top:13px}
+}
+@media(max-width:1000px){#monitor nav a:nth-child(10){border-left:1px solid #556579}}
+#monitor header .tools button,.platform button{display:inline-flex;align-items:center;gap:5px}
+.login{margin:12vh auto;padding:28px;display:grid;gap:14px;width:min(90vw,410px);background:var(--surface);border-radius:15px;border:1px solid var(--line)}
+.login h2{display:flex;gap:8px;align-items:center;color:var(--blue)}
+.login input,.platform input{min-width:0}
+.platform article{margin-top:16px}
+.platform section,.platform form{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.platform section{justify-content:space-between}
+.platform form{margin-bottom:0}
+.platform .line{border-top:1px solid var(--line);padding-top:14px}
+.platform button{margin:2px}
+.platform label{display:inline-flex;align-items:center;gap:5px;margin:5px 12px 5px 0}
+.platform img{max-width:100%}
+.platform .cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}
+.platform .node{padding:14px;border:1px solid var(--line);border-radius:12px}
+.platform .node svg{display:block;width:100%;color:var(--blue)}
+.platform .good{color:var(--green)}
+.platform .wide{grid-column:1/-1}
+.platform progress{width:100%;accent-color:var(--blue)}
+.platform pre{background:var(--th-bg);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+@media(max-width:650px){.platform input,.login input,.platform select{font-size:16px;max-width:100%}#monitor header .tools{gap:5px}#monitor header .tools button{padding:7px 8px}}

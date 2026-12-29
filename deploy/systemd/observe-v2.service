@@ -1,0 +1,20 @@
+[Unit]
+Description=Observe platform
+After=network.target observe.service
+Requires=observe.service
+[Service]
+User=observe-platform
+EnvironmentFile=/etc/observe/runtime.env
+Environment=OBSERVE_WORKERS=1
+@GROUPS@
+@CREDENTIALS@
+WorkingDirectory=@PLATFORM@
+ExecStart=/opt/observe/current/venv/bin/gunicorn --pythonpath /opt/observe/current/platform/backend --workers 1 --threads 4 --timeout 60 --bind 127.0.0.1:@PORT@ server:app
+Restart=on-failure
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=@PLATFORM@
+NoNewPrivileges=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+flask
+gunicorn
+requests
+pyotp
+qrcode[pil]
+jsonschema
+boto3

@@ -1,0 +1,695 @@
+"""Observe deployment for Debian/Ubuntu with systemd. Run via install.sh."""
+import argparse
+import base64
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import socket
+import sys
+import time
+from urllib.parse import urlsplit
+
+SRC = Path(__file__).resolve().parents[1]
+ROOT = Path('/opt/observe')
+CURRENT = ROOT/'current'
+RELEASES = ROOT/'releases'
+BACKUPS = ROOT/'backups'
+ETC = Path('/etc/observe')
+UNITS = Path('/etc/systemd/system')
+SITE = Path('/etc/nginx/conf.d/observe.conf')
+MARK = ROOT/'.observe-installer-v1'
+MIN = {'collector','platform'}
+STANDARD = MIN | {'history','numeric','svcctl','nginx'}
+ALL = STANDARD | {'runner'}
+PROFILES = {'minimal':MIN, 'standard':STANDARD, 'custom':set()}
+MODES = ('local','private','ip','domain','external')
+USERS = {'collector':'observe','platform':'observe-platform'}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args, **kw):
+    return subprocess.run(list(map(str,args)),check=True,**kw)
+
+
+def write(path, text, mode=0o600):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp = path.with_name('.'+path.name+'.'+secrets.token_hex(6))
+    with tmp.open('x') as f:
+        f.write(text)
+    tmp.chmod(mode)
+    tmp.replace(path)
+
+
+def read_env(path):
+    values = {}
+    for line in path.read_text(encoding='utf-8-sig').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        k, eq, v = line.partition('=')
+        k, v = k.strip(), v.strip()
+        require(eq and re.fullmatch('OBSERVE_[A-Z0-9_]+', k), '无效配置键 '+k)
+        if len(v)>=2 and v[0]==v[-1] and v[0] in "'\"":
+            v = v[1:-1]
+        if not k.startswith('OBSERVE_SMOKE_') and k not in ('OBSERVE_ENV_FILE','OBSERVE_WORKERS'):
+            values[k[8:]] = v
+    return values
+
+
+def env_text(values, systemd=False):
+    lines = []
+    for key,val in sorted(values.items()):
+        if systemd:
+            val = '"' + val.replace('\\','\\\\').replace('"','\\"') + '"'
+        lines.append('OBSERVE_'+key+'='+val+'\n')
+    return ''.join(lines)
+
+
+def ask(msg, default):
+    return input(f'{msg} [{default}] ').strip() or default
+
+
+def configure(args, old):
+    saved = ETC/'observe.env'
+    source = args.config or (saved if old else SRC/'.env')
+    wizard = not source.exists() and not args.non_interactive and sys.stdin.isatty()
+    require(source.is_file() or (not args.config and not old), '缺少配置 '+str(source))
+    c = read_env(SRC/'.env.example')
+    if old:
+        c.update(read_env(saved))
+    if source.is_file() and source != saved:
+        c.update(read_env(source))
+    if wizard:
+        if not args.minimal and not args.component:
+            c['PROFILE'] = ask('安装模式 minimal / standard / custom','standard')
+            if c['PROFILE']=='custom':
+                c['COMPONENTS'] = ask('组件，逗号分隔 '+','.join(sorted(ALL)), 'collector,platform')
+        if args.component != ['runner']:
+            c['ACCESS'] = ask('入口 local / private / ip / domain / external','local')
+            if c['ACCESS']=='private':
+                c['PRIVATE_ORIGIN'] = ask('私网地址','http://')
+            if c['ACCESS'] in ('ip','domain','external'):
+                c['PUBLIC_ORIGIN'] = ask('公网 HTTPS 地址','https://')
+                if c['ACCESS']!='external':
+                    c['TLS_MODE'] = ask('证书 auto / existing','auto')
+                    if c['TLS_MODE']=='existing':
+                        c['TLS_CERT_PATH'] = ask('证书绝对路径','')
+                        c['TLS_KEY_PATH'] = ask('私钥绝对路径','')
+                    else:
+                        c['ACME_EMAIL'] = ask("同意 Let's Encrypt 服务条款后输入联系邮箱",'')
+    profile = 'minimal' if args.minimal else c.get('PROFILE','standard')
+    require(profile in PROFILES, '无效安装模式')
+    parts = set(PROFILES[profile])
+    if profile=='custom':
+        parts.update(filter(None,c.get('COMPONENTS','').split(',')))
+    if args.component:
+        parts = set(old.get('parts',[])) | set(args.component)
+    if old:
+        parts.update(old['parts'])
+        require(all(not Path(p).is_symlink() and Path(p).is_dir()
+                    for k,p in zip(USERS,old['paths']) if k in old['parts']), '托管数据目录已丢失或被替换')
+        if 'collector' in old['parts']:
+            require((Path(old['paths'][0])/'password').is_file(), '原管理员密码缺失，停止升级')
+    mode = c.get('ACCESS','local')
+    require(mode in MODES, '无效访问模式')
+    if mode not in ('private','local') and not c.get('PUBLIC_ORIGIN'):
+        raise ValueError('请设置 OBSERVE_PUBLIC_ORIGIN')
+    if mode != 'local':
+        parts.add('platform')
+        if mode!='external':
+            parts.add('nginx')
+    if parts & {'svcctl','numeric','nginx'}:
+        parts.add('platform')
+    if parts & {'platform','history'}:
+        parts.add('collector')
+    require(parts and parts <= ALL, '无效组件')
+    if 'runner' in parts:
+        if wizard:
+            c['AGENT_ENDPOINT'] = ask('Agent HTTPS 轮询地址',c.get('AGENT_ENDPOINT',''))
+        require(c.get('AGENT_ENDPOINT','').startswith('https://') and (ETC/'credentials/token').is_file(),
+                'Runner 需要 HTTPS 地址和 /etc/observe/credentials/token')
+    paths = [c['DATA_DIR'],c['PLATFORM_DATA_DIR']]
+    for p in paths:
+        require(re.fullmatch(r'/var/lib/observe(?:[-_][a-zA-Z0-9_-]+)?',p) and not Path(p).is_symlink(),
+                '数据目录须为独立的 /var/lib/observe 或 /var/lib/observe-* 实目录')
+    require(len(set(paths))==2 and (not old or paths==old['paths']), '数据目录不能重复或原地变更')
+    ports = [int(c[k+'_PORT']) for k in ('COLLECTOR','COLLECTOR_ADMIN','HEARTBEAT','PLATFORM')]
+    require(len(set(ports+[13142]))==5 and all(1024<=p<=65535 for p in ports),'端口冲突或超出范围')
+    for k,p in zip(('COLLECTOR','COLLECTOR_ADMIN','HEARTBEAT','PLATFORM'),ports):
+        c[k+'_PORT']=str(p)
+    if mode in ('domain','ip','external'):
+        u = urlsplit(c['PUBLIC_ORIGIN'])
+        host = u.hostname or ''
+        require(u.scheme=='https' and re.fullmatch(r'[a-z0-9]+(?:[.-][a-z0-9-]+)*',host)
+                and len(host)<254 and u.netloc==host+(f':{u.port}' if u.port else '') and
+                not (u.path or u.query or u.fragment), '请输入 HTTPS Origin，无路径或尾斜线')
+        c['PUBLIC_HOST']=host
+        if mode!='external':
+            require(u.port is None, '内置公网入口使用标准 443 端口')
+            if mode=='ip':
+                require(ipaddress.IPv4Address(host).is_global,'需要公网 IPv4 地址')
+            else:
+                require('.' in host and not host.split('.')[-1].isdigit(),'请输入有效域名')
+            require(c.get('TLS_MODE') in ('auto','existing'),'证书模式须为 auto 或 existing')
+            if c['TLS_MODE']=='auto':
+                require(re.fullmatch(r'[^@\s]+@[^@\s]+',c.get('ACME_EMAIL','')), '自动签发需要 ACME 联系邮箱')
+                base='/etc/letsencrypt/live/observe-'+host
+                c.update(TLS_CERT_PATH=base+'/fullchain.pem',TLS_KEY_PATH=base+'/privkey.pem')
+            for key in ('TLS_CERT_PATH','TLS_KEY_PATH'):
+                require(re.fullmatch('/[a-zA-Z0-9_./-]+',c[key]), '证书路径无效')
+    if mode=='private':
+        u=urlsplit(c['PRIVATE_ORIGIN'])
+        ip=ipaddress.IPv4Address(u.hostname)
+        require(any(ip in ipaddress.ip_network(net) for net in
+                    ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10'))
+                and u.port and u.port>=1024 and c['PRIVATE_ORIGIN']==f'http://{ip}:{u.port}',
+                '私网入口需要 http://私网IPv4:端口，端口至少 1024')
+        c['PRIVATE_IP']=str(ip)
+    for key in ('SSH_TARGETS','LINKS','DDNS_RECORDS'):
+        require(isinstance(json.loads(c[key]),dict),key+' 需要 JSON 对象')
+    for node,target in json.loads(c['SSH_TARGETS']).items():
+        require(node!='ecs' and re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}',node)
+                and isinstance(target,str) and re.fullmatch(r'[\w][\w.-]*@[\w.:_-]+',target),
+                'SSH_TARGETS 中的节点或地址无效')
+    c.update(PROFILE='custom',COMPONENTS=','.join(sorted(parts)),ACCESS=mode)
+    return c,dict(parts=sorted(parts), paths=paths, mode=mode)
+
+
+def conflicts(old, state):
+    owned=set(old.get('units',[]))
+    candidates = [UNITS/p.name for p in (SRC/'deploy/systemd').iterdir() if p.name not in owned]
+    candidates += [Path('/opt/observe-v2'), Path('/etc/nginx/sites-enabled/observe'),
+                   Path('/etc/nginx/sites-available/observe'),Path('/opt/observe-runner')]
+    if not old:
+        if not MARK.is_file() or MARK.read_text()!='observe-v1\n':
+            candidates.append(ROOT)
+        candidates += [ETC/name for name in ('observe.env','runtime.env','network.env','runner.env')]
+        candidates += [Path('/var/lib/observe'),Path('/var/lib/observe-v2')]
+    if not old.get('site') and state['mode'] in ('ip','domain','private'):
+        candidates.append(SITE)
+    for name,p in zip(USERS,state['paths']):
+        if name not in old.get('parts',[]):
+            candidates.append(Path(p))
+    found={str(p) for p in candidates if p.exists() or p.is_symlink()}
+    for p in (ROOT,RELEASES,BACKUPS,ETC,ETC/'credentials'):
+        if p.is_symlink():
+            found.add(str(p))
+    for base in ('/lib/systemd/system','/usr/lib/systemd/system','/run/systemd/system'):
+        found.update(str(p) for p in Path(base).glob('observe*') if p.name not in owned)
+    if old:
+        for p in (UNITS/n for n in owned):
+            if p.is_symlink() or (p.exists() and p.read_bytes()!=(CURRENT/'managed'/p.name).read_bytes()):
+                found.add(str(p))
+        if old.get('site') and (SITE.is_symlink() or
+                (SITE.exists() and SITE.read_bytes()!=(CURRENT/'managed/nginx.conf').read_bytes())):
+            found.add(str(SITE))
+    require(not found,'检测到未托管部署或手工修改，停止写入：'+', '.join(sorted(found)))
+
+
+def preflight(c,state,old):
+    # Existing managed listeners are allowed to keep their ports until cutover.
+    def listeners(parts, values):
+        ports=set()
+        if 'collector' in parts:
+            ports.update(int(values[k+'_PORT']) for k in ('COLLECTOR','COLLECTOR_ADMIN','HEARTBEAT'))
+        if 'platform' in parts:
+            ports.update([13142,int(values['PLATFORM_PORT'])])
+        return ports
+    busy=listeners(old['parts'],read_env(CURRENT/'managed/observe.env')) if old else set()
+    for port in listeners(state['parts'],c)-busy:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',port))
+    if state['mode']=='private':
+        u=urlsplit(c['PRIVATE_ORIGIN'])
+        with socket.socket() as sock:
+            sock.bind((u.hostname,0))
+    if state['mode'] in ('domain','ip') and not shutil.which('nginx'):
+        for port in (80,443):
+            with socket.socket() as sock:
+                sock.bind(('0.0.0.0',port))
+    if state['mode'] in ('domain','ip','private') and shutil.which('nginx'):
+        config=run('nginx','-T',capture_output=True,text=True).stdout
+        host=c['PRIVATE_IP'] if state['mode']=='private' else c['PUBLIC_HOST']
+        for block in config.split('# configuration file ')[1:]:
+            if block.startswith(str(SITE)+':'):
+                continue
+            for names in re.findall(r'(?m)^\s*server_name\s+([^;]+);',block):
+                require(host not in names.split(),'已有 Nginx 站点使用此地址，请选择外部代理')
+    if old:
+        size=sum(int(run('du','-sb',p,capture_output=True).stdout.split()[0])
+                 for part,p in zip(USERS,old['paths']) if part in old['parts'])
+        require(shutil.disk_usage(ROOT).free>size*2,'备份与恢复空间不足')
+
+
+def render(template, values):
+    return re.sub('@([A-Z_]+)@',lambda m:values[m[1]],template.read_text())
+
+
+def prepare_files(release, c, state):
+    parts=set(state['parts'])
+    mode=state['mode']
+    auto=mode in ('ip','domain') and c['TLS_MODE']=='auto'
+    files=release/'managed'
+    files.mkdir(mode=0o700)
+    write(files/'observe.env',env_text(c))
+    active=c.copy()
+    if mode not in ('ip','domain','external'):
+        active.update(PUBLIC_ORIGIN='',PUBLIC_HOST='',TLS_CERT_PATH='',TLS_KEY_PATH='')
+    if mode!='private':
+        active['PRIVATE_ORIGIN']=''
+    write(files/'runtime.env',env_text(active,True))
+    write(files/'network.env',env_text({k:v for k,v in active.items() if k in
+          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT')},True))
+    write(files/'runner.env',env_text({'AGENT_ENDPOINT':c['AGENT_ENDPOINT']},True))
+    groups={'history':'observe-history','numeric':'observe-work','svcctl':'observe-svcctl'}
+    extra=' '.join(g for k,g in groups.items() if k in parts)
+    creds={'observe':Path(c['DATA_DIR'])/'password'}
+    optional=['mail','pulse','hb-local','run-hosts','nas-key','nas-hosts']
+    for node in json.loads(c['SSH_TARGETS']):
+        require(re.fullmatch('[a-zA-Z0-9_-]{1,32}',node),'无效节点 ID')
+        optional.append('run-'+node)
+    for key in optional:
+        p=ETC/'credentials'/key
+        if p.is_file():
+            creds[key]=p
+    values=dict(DATA=c['DATA_DIR'],PLATFORM=c['PLATFORM_DATA_DIR'],PORT=c['PLATFORM_PORT'],
+                HEARTBEAT=c['HEARTBEAT_PORT'],HOST=c.get('PUBLIC_HOST',''),
+                KEY=c['TLS_KEY_PATH'],CERT=c['TLS_CERT_PATH'],
+                CREDENTIALS='\n'.join(f'LoadCredential={k}:{v}' for k,v in creds.items()),
+                GROUPS='SupplementaryGroups='+extra if extra else '')
+    units={}
+    for template in (release/'deploy/systemd').iterdir():
+        name=template.name
+        component=name.split('.')[0].rstrip('@').removeprefix('observe').lstrip('-')
+        component={'':'collector','v2':'platform','renew-alert':'renew'}.get(component,component)
+        if component in parts or (auto and component=='renew'):
+            text=render(template,values)
+            write(files/name,text,0o644)
+            units[name]='[Install]' in text
+    state.update(units=units,site=mode in ('private','domain','ip'),auto=auto)
+    if state['site']:
+        if mode=='private':
+            addr=urlsplit(c['PRIVATE_ORIGIN'])
+            values.update(IP=addr.hostname,PRIVATE_PORT=str(addr.port),AUTHORITY=addr.netloc)
+        template='private' if mode=='private' else 'observe'
+        write(files/'nginx.conf',render(release/f'deploy/nginx/{template}.conf.template',values))
+    write(files/'state.json',json.dumps(state))
+
+
+def setup(state):
+    parts=set(state['parts'])
+    packages=['ca-certificates','python3-venv','openssh-client','openssl','iproute2',
+              'iputils-ping','dnsutils','procps']
+    if 'platform' in parts and not (shutil.which('npm') and shutil.which('node')):
+        packages += ['nodejs','npm']
+    if state['mode'] in ('private','ip','domain') and not shutil.which('nginx'):
+        packages.append('nginx')
+    run('apt-get','update')
+    run('apt-get','install','-y','--no-install-recommends',*packages,
+        env=dict(os.environ,DEBIAN_FRONTEND='noninteractive'))
+    for group in ('observe-history','observe-work','observe-svcctl'):
+        run('groupadd','-f','--system',group)
+    for name,user in USERS.items():
+        if name not in parts:
+            continue
+        if subprocess.call(['id','-u',user],stdout=subprocess.DEVNULL):
+            run('useradd','--system','--user-group','--no-create-home','--shell','/usr/sbin/nologin',user)
+        require(run('id','-u',user,capture_output=True).stdout.strip()!=b'0','服务账户不能为 root')
+    for p in (ROOT,RELEASES,ETC,BACKUPS,ETC/'credentials'):
+        p.mkdir(exist_ok=True)
+        p.chmod(0o755 if p in (ROOT,RELEASES) else 0o700)
+
+
+def build(release,state,c):
+    release.mkdir(mode=0o755)
+    parts=set(state['parts'])
+    # Only ship application sources. Never copy the archive, databases or local .env.
+    for folder in ('collector','helpers','platform/backend','deploy/systemd','deploy/nginx'):
+        for p in (SRC/folder).rglob('*'):
+            if not p.is_file() or p.is_symlink() or '__pycache__' in p.parts:
+                continue
+            if not (p.suffix in ('.py','.sh','.html','.service','.timer','.socket','.template')
+                    or p.name in ('requirements.txt','settings.example.json')):
+                continue
+            target=release/p.relative_to(SRC)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))
+    shutil.copyfile(SRC/'observe_config.py',release/'observe_config.py')
+    if 'collector' in parts:
+        run(sys.executable,'-m','venv',release/'venv')
+        py=release/'venv/bin/python'
+        requirements=['-r','collector/requirements.txt']
+        if 'platform' in parts:
+            requirements+=['-r','platform/backend/requirements.txt']
+        run(py,'-m','pip','install',*requirements,cwd=release)
+        run(py,'-B','-c','import observe_config, nacl',cwd=release,
+            env={'PATH':os.environ['PATH'],**{'OBSERVE_'+k:v for k,v in c.items()}})
+        front=release/'platform/frontend'
+        front.mkdir(parents=True,exist_ok=True)
+        if 'platform' in parts:
+            for name in ('package.json','package-lock.json','index.html','classic.mjs','vite.config.js'):
+                shutil.copyfile(SRC/'platform/frontend'/name,front/name)
+            for name in ('src','public'):
+                shutil.copytree(SRC/'platform/frontend'/name,front/name)
+            env=os.environ.copy()
+            version = run('node','-p','process.versions.node',capture_output=True,text=True).stdout
+            major,minor,*_=map(int,version.split('.'))
+            if not (major>22 or major==22 and minor>=12 or major==20 and minor>=19):
+                run('npm','install','--prefix',release/'tools','--no-audit','--no-fund','node@22')
+                env['PATH']=str(release/'tools/node_modules/.bin')+':'+env['PATH']
+            run('npm','ci','--no-audit','--no-fund',cwd=front,env=env)
+            run('npm','run','build',cwd=front,env=env)
+            run('node','--check','dist/monitor.js',cwd=front,env=env)
+            shutil.rmtree(front/'node_modules')
+            if (release/'tools').exists():
+                shutil.rmtree(release/'tools')
+        else:
+            # Standalone collector settings need only TweetNaCl.
+            import urllib.request
+            import tarfile
+            entry=json.loads((SRC/'platform/frontend/package-lock.json').read_text())['packages']['node_modules/tweetnacl']
+            with urllib.request.urlopen(entry['resolved'],timeout=45) as res:
+                blob=res.read()
+            require('sha512-'+base64.b64encode(hashlib.sha512(blob).digest()).decode()==entry['integrity'],'TweetNaCl 校验失败')
+            import io
+            with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
+                (release/'collector/nacl-fast.min.js').write_bytes(archive.extractfile('package/nacl-fast.min.js').read())
+    prepare_files(release,c,state)
+
+
+def reload_nginx():
+    run('nginx','-t')
+    run('systemctl','enable','nginx')
+    run('systemctl','reload-or-restart','nginx')
+
+
+def issue(c, state):
+    host=c['PUBLIC_HOST']
+    if state['auto']:
+        acme=ETC/'acme'
+        client=acme/'bin/certbot'
+        if not (acme/'.ready').exists():
+            run(sys.executable,'-m','venv',acme)
+            run(acme/'bin/python','-m','pip','install','certbot>=5.4')
+            write(acme/'.ready','ok')
+        webroot=Path('/var/www/observe-acme')
+        webroot.mkdir(parents=True,exist_ok=True)
+        spec=['--ip-address',host,'--preferred-profile','shortlived'] if state['mode']=='ip' else ['-d',host]
+        previous=SITE.read_text() if SITE.exists() else ''
+        # Preserve any running HTTPS listener while serving only ACME on port 80.
+        if f'server_name {host};' not in previous or 'observe-acme' not in previous:
+            write(SITE,previous+f"""
+server {{
+ listen 80;
+ server_name {host};
+ location ^~ /.well-known/acme-challenge/ {{ root {webroot}; }}
+ location / {{ return 404; }}
+}}
+""")
+        try:
+            reload_nginx()
+            run(client,'certonly','--non-interactive','--agree-tos','--email',c['ACME_EMAIL'],
+                '--webroot','-w',webroot,'--cert-name','observe-'+host,'--keep-until-expiring',*spec)
+        finally:
+            if previous:
+                write(SITE,previous)
+            else:
+                SITE.unlink(missing_ok=True)
+            reload_nginx()
+    check='-checkip' if state['mode']=='ip' else '-checkhost'
+    cert=c['TLS_CERT_PATH']
+    run('openssl','x509','-in',cert,'-noout','-checkend','0')
+    result=run('openssl','x509','-in',cert,'-noout',check,host,capture_output=True)
+    require(b'does match' in result.stdout,'证书与访问地址不符')
+    require(run('openssl','x509','-in',cert,'-pubkey','-noout',capture_output=True).stdout==
+            run('openssl','pkey','-in',c['TLS_KEY_PATH'],'-passin','pass:','-pubout',capture_output=True).stdout,
+            '证书与私钥不匹配')
+
+
+def load(release):
+    return json.loads((release/'managed/state.json').read_text())
+
+
+def enabled(state):
+    return [n for n,on in state.get('units',{}).items() if on]
+
+
+def stop(state):
+    names=enabled(state)
+    if names:
+        run('systemctl','stop',*names)
+    for name in ('observe-history.service','observe-renew.service'):
+        if name in state.get('units',{}):
+            run('systemctl','stop',name)
+
+
+def snapshot(release, state):
+    dest=BACKUPS/str(time.time_ns())
+    dest.mkdir(mode=0o700)
+    for part,p in zip(USERS,state['paths']):
+        if part in state['parts']:
+            require(Path(p).is_dir() and not Path(p).is_symlink(), '缺失数据目录 '+p)
+            run('cp','-a','--reflink=auto',p,dest/part)
+    run('cp','-a',ETC/'credentials',dest/'credentials')
+    run('cp','-a',release/'managed',dest/'managed')
+    write(dest/'release',release.name)
+    return dest
+
+
+def restore(backup,state):
+    for part,p in zip(USERS,state['paths']):
+        if part not in state['parts']:
+            continue
+        path=Path(p)
+        require((backup/part).is_dir() and not path.is_symlink(),'备份不完整')
+        # Stage beside the live directory before swapping on the same filesystem.
+        tmp=path.with_name(path.name+'.restore-'+secrets.token_hex(5))
+        run('cp','-a','--reflink=auto',backup/part,tmp)
+        prior=tmp.with_suffix('.prior-'+secrets.token_hex(5))
+        path.rename(prior)
+        try:
+            tmp.rename(path)
+        except BaseException:
+            prior.rename(path)
+            raise
+        shutil.rmtree(prior)
+
+
+def seed(state):
+    for part,p in zip(USERS,state['paths']):
+        if part not in state['parts']:
+            continue
+        path=Path(p)
+        path.mkdir(mode=0o700,exist_ok=True)
+        shutil.chown(path,user=USERS[part],group=USERS[part])
+        path.chmod(0o700)
+        if part=='collector':
+            for name,value in [('password',secrets.token_urlsafe(24)+'\n'),
+                               ('settings.json',(SRC/'collector/settings.example.json').read_text())]:
+                if not (path/name).exists():
+                    write(path/name,value)
+                    shutil.chown(path/name,user='observe',group='observe')
+
+
+def health(state,c):
+    def get(port,path,headers=None):
+        conn=http.client.HTTPConnection('127.0.0.1',int(port),timeout=3)
+        try:
+            conn.request('GET',path,headers=headers or {})
+            r=conn.getresponse()
+            require(r.status==200,'健康检查失败 '+path)
+            return r.read()
+        finally:
+            conn.close()
+    for retry in range(25):
+        try:
+            for unit in enabled(state):
+                run('systemctl','is-active','--quiet',unit)
+            if 'collector' in state['parts']:
+                pw=(Path(c['DATA_DIR'])/'password').read_bytes().strip()
+                auth=base64.b64encode(b'admin:'+pw).decode()
+                require('devices' in json.loads(get(c['COLLECTOR_PORT'],'/data',{'Authorization':'Basic '+auth})),'采集器未就绪')
+                require(get(c['HEARTBEAT_PORT'],'/health').strip()==b'ok','心跳服务未就绪')
+            if 'platform' in state['parts']:
+                require(b'id="app"' in get(c['PLATFORM_PORT'],'/'),'平台未就绪')
+            return
+        except (OSError,ValueError,subprocess.CalledProcessError,http.client.HTTPException):
+            if retry==24:
+                raise
+            time.sleep(1)
+
+
+def switch(target, previous):
+    state=load(target)
+    files=target/'managed'
+    for name in set(previous.get('units',{}))-set(state['units']):
+        if previous['units'][name]:
+            run('systemctl','disable',name)
+        (UNITS/name).unlink(missing_ok=True)
+    for name in state['units']:
+        write(UNITS/name,(files/name).read_text(),0o644)
+    for p in files.glob('*.env'):
+        write(ETC/p.name,p.read_text())
+    link=ROOT/'.next'
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+    link.replace(CURRENT)
+    run('systemctl','daemon-reload')
+    run('systemctl','enable','--now',*enabled(state))
+    health(state,read_env(files/'observe.env'))
+    if state['site']:
+        write(SITE,(files/'nginx.conf').read_text())
+    elif previous.get('site'):
+        SITE.unlink(missing_ok=True)
+    if state['site'] or previous.get('site'):
+        reload_nginx()
+
+
+def transaction(target,old_release,rollback=None):
+    old=load(old_release) if old_release else {}
+    new=load(target)
+    saved=None
+    changed=False
+    try:
+        if old:
+            stop(old)
+            saved=snapshot(old_release,old)
+        if rollback:
+            restore(rollback,new)
+        else:
+            seed(new)
+        changed=True
+        switch(target,old)
+    except BaseException:
+        if old:
+            print('切换失败，恢复上一版本',file=sys.stderr)
+            if changed:
+                # A partially installed new unit may not yet exist in systemd.
+                known = {name:on for name,on in new['units'].items() if (UNITS/name).is_file()}
+                stop(dict(units=known))
+            if saved:
+                restore(saved,old)
+            switch(old_release,new if changed else old)
+            if saved:
+                # Failed attempts must not become the next manual rollback target.
+                shutil.rmtree(saved)
+        raise
+
+
+def prune():
+    releases=sorted((p for p in RELEASES.iterdir() if p.name.isdigit()),reverse=True)
+    keep={CURRENT.resolve()}
+    backups=sorted((p for p in BACKUPS.iterdir() if p.name.isdigit() and (p/'release').exists()),reverse=True)
+    for b in backups[:3]:
+        if len(keep)<3:
+            keep.add(RELEASES/(b/'release').read_text())
+    for p in releases:
+        if len(keep)<3:
+            keep.add(p)
+        if p not in keep:
+            shutil.rmtree(p)
+    for b in backups[3:]:
+        shutil.rmtree(b)
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Observe 安装、升级与回滚')
+    parser.add_argument('--non-interactive',action='store_true')
+    parser.add_argument('--config',type=Path)
+    parser.add_argument('--check',action='store_true',help='只检查配置、旧部署与组件，不修改系统')
+    parser.add_argument('--yes',action='store_true',help='确认回滚并覆盖当前数据')
+    actions=parser.add_mutually_exclusive_group()
+    actions.add_argument('--minimal',action='store_true')
+    actions.add_argument('--upgrade',action='store_true')
+    actions.add_argument('--rollback',action='store_true')
+    actions.add_argument('--component',choices=sorted(ALL),action='append')
+    args=parser.parse_args()
+    os.umask(0o022)
+    if not args.check:
+        require(os.geteuid()==0 and Path('/run/systemd/system').exists() and shutil.which('apt-get'),
+                '需要 root、systemd 和 apt-get')
+        lock=os.open('/run',os.O_RDONLY)
+        import fcntl
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    installed=MARK.is_file() and MARK.read_text()=='observe-v1\n'
+    old_release=CURRENT.resolve() if installed and CURRENT.is_symlink() else None
+    require(not old_release or old_release.parent==RELEASES,'current 路径异常')
+    old=load(old_release) if old_release else {}
+    if args.rollback or args.upgrade:
+        require(old,'没有可升级的托管版本')
+    if args.rollback:
+        copies=sorted((p for p in BACKUPS.iterdir() if (p/'release').exists() and
+                       (p/'release').read_text()!=old_release.name),reverse=True)
+        require(copies,'没有可恢复的快照')
+        backup=copies[0]
+        target=RELEASES/(backup/'release').read_text()
+        require(target.parent==RELEASES and target.is_dir(),'找不到对应版本')
+        proposed=load(target)
+        conflicts(old,proposed)
+        print('回滚到',target.name,'将覆盖数据库，丢失备份后的写入。')
+        if args.check:
+            return
+        require(args.yes or (not args.non_interactive and input('输入 ROLLBACK 确认：')=='ROLLBACK'),'取消回滚')
+        transaction(target,old_release,backup)
+        prune()
+        print('回滚完成')
+        return
+    c,state=configure(args,old)
+    conflicts(old,state)
+    preflight(c,state,old)
+    print('组件：',','.join(state['parts']),'入口：',state['mode'])
+    if args.check:
+        return
+    if not installed:
+        ROOT.mkdir()
+        write(MARK,'observe-v1\n')
+    setup(state)
+    release=RELEASES/str(time.time_ns())
+    build(release,state,c)
+    fallback=configure_tls(release,c,state,old)
+    transaction(release,old_release)
+    prune()
+    print('已部署',release.name,'配置文件',ETC/'observe.env')
+    if 'collector' in state['parts']:
+        print('管理员密码文件：',Path(c['DATA_DIR'])/'password')
+    if 'platform' in state['parts']:
+        print('本机入口：http://127.0.0.1:'+c['PLATFORM_PORT'])
+        if state['mode'] in ('external','ip','domain'):
+            print('请先从本机配置 TOTP 并选择公网验证策略，或提供邮件凭据。')
+    if fallback:
+        print('公网未启用。修复域名、端口或证书问题后重跑安装器。')
+        sys.exit(2)
+
+
+def configure_tls(release,c,state,old):
+    if state['mode'] in ('ip','domain'):
+        try:
+            issue(c,state)
+        except (OSError,ValueError,subprocess.CalledProcessError) as error:
+            if old or not state['auto']:
+                raise
+            print('首次自动签发失败，保留本机入口：',error,file=sys.stderr)
+            shutil.rmtree(release/'managed')
+            state['mode']='local'
+            prepare_files(release,c,state)
+            return True
+    return False
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as exc:
+        sys.exit('部署失败：'+str(exc))
+

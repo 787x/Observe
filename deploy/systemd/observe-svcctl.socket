@@ -1,0 +1,13 @@
+[Unit]
+Description=Observe V2 service control helper socket
+
+[Socket]
+ListenStream=/run/observe-svcctl.sock
+SocketGroup=observe-svcctl
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+TriggerLimitBurst=60
+
+[Install]
+WantedBy=sockets.target

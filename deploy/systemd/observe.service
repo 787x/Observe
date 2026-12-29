@@ -1,0 +1,13 @@
+[Unit]
+Description=Observe collector
+After=network.target
+[Service]
+User=observe
+WorkingDirectory=@DATA@
+EnvironmentFile=/etc/observe/runtime.env
+ExecStart=/opt/observe/current/venv/bin/python -B /opt/observe/current/collector/observe.py
+Restart=on-failure
+PrivateTmp=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

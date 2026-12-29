@@ -1,0 +1,18 @@
+[Unit]
+Description=Observe inspection agent
+After=network-online.target
+[Service]
+DynamicUser=true
+EnvironmentFile=/etc/observe/runner.env
+LoadCredential=token:/etc/observe/credentials/token
+ExecStart=/usr/bin/python3 -I /opt/observe/current/helpers/runner/agent.py
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
