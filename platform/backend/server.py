@@ -63,7 +63,7 @@ def check():
  if r.method=='POST':
   if not r.is_json or r.headers.get('Origin') not in cfg_env.ORIGINS:f.abort(403)
  if r.endpoint=='query':return
- if not r.path.startswith('/api/') or r.path in ['/api/login','/api/v1/status']:return
+ if not r.path.startswith('/api/') or r.path in ['/api/login','/api/v1/status','/api/auth/methods','/api/passkey/login/begin','/api/passkey/login/complete']:return
  f.g.sid=digest(r.headers.get('X-Session',''))
  if not sql('select 1 from sessions where id=? and until>? and zone=?',f.g.sid,time.time(),security.zone()).fetchone():f.abort(401)
  security.sensitive()
