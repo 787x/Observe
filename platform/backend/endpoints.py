@@ -1,5 +1,5 @@
 import flask as f,time,json,re,extensions,access
-FIELDS={'devices':['id','missing','online','paused','sample','cpu','ram','disk','temperature','rx','tx'],'links':['id','avg','loss','count','received']}
+FIELDS={'devices':['id','missing','online','paused','scheduled_off','sample','cpu','ram','disk','temperature','rx','tx'],'links':['id','avg','loss','count','received']}
 FIELDS.update({k:v[0] for k,v in extensions.SOURCES.items()})
 def init(ns):
  globals().update({k:ns[k] for k in ['app','sql','rows','db','digest','data','log']})
@@ -67,7 +67,7 @@ def snapshot(a,cfg):
  for k,d in a['data'].items():
   if cfg is not None and k not in cfg['devices']:continue
   missing=not d.get('ok') or not d.get('t') or time.time()-d['t']>=max(150,d.get('interval',60)*2+30)
-  out['devices'].append(dict(id=k,missing=bool(missing),paused=not d.get('enabled'),online=bool(not missing and d.get('enabled')),sample=d.get('t'),cpu=d.get('busy'),ram=d.get('ram'),disk=d.get('used'),temperature=d.get('hot'),rx=d.get('rx'),tx=d.get('tx')))
+  out['devices'].append(dict(id=k,missing=bool(missing),paused=not d.get('enabled'),scheduled_off=bool(d.get('scheduled_off')),online=bool(not missing and d.get('enabled')),sample=d.get('t'),cpu=d.get('busy'),ram=d.get('ram'),disk=d.get('used'),temperature=d.get('hot'),rx=d.get('rx'),tx=d.get('tx')))
  for k,d in a.get('links',{}).items():
   if cfg is None or k in cfg['links']:out['links'].append(dict(id=k,**{field:d.get(field) for field in FIELDS['links'][1:]}))
  return out

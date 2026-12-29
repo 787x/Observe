@@ -2,7 +2,7 @@
 import Grants from './Grants.vue'
 import {ref,onMounted} from 'vue'
 const props=defineProps(['api','a']), db=ref(), p=ref(1), d=ref(), msg=ref(''), result=ref(''), filter=ref(''), origin=location.origin
-const labels={missing:"缺测",devices:'设备状态',links:'链路质量',summary:'设备汇总',id:'标识',online:'在线',paused:'暂停',sample:'采样时间',cpu:'CPU',ram:'内存',disk:'磁盘',temperature:'温度',rx:'接收',tx:'发送',avg:'平均延迟',loss:'丢包率',count:'发送次数',received:'收到次数',total:'设备总数'}
+const labels={missing:"缺测",scheduled_off:"计划关机",devices:'设备状态',links:'链路质量',summary:'设备汇总',id:'标识',online:'在线',paused:'暂停',sample:'采样时间',cpu:'CPU',ram:'内存',disk:'磁盘',temperature:'温度',rx:'接收',tx:'发送',avg:'平均延迟',loss:'丢包率',count:'发送次数',received:'收到次数',total:'设备总数'}
 function edit(r){
  d.value=r?{...r,fields:JSON.parse(r.fields),clients:JSON.parse(r.clients),active:!!r.active}:{p:p.value,slug:'',fields:['id','online'],clients:[],source:'devices',rpm:60,active:false}
  d.value.options={aliases:{},ids:[],anonymous:false,...JSON.parse(r?.options||"{}")}

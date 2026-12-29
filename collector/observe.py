@@ -52,7 +52,7 @@ state={k:json.loads(v) for k,v in c.execute('select * from state')}
 from datetime import date,timedelta
 import re,ddns
 with db() as c:c.execute('create index if not exists byhost on samples(k,t)')
-import fleet
+import fleet,schedule
 fleet.init(db,hosts,names)
 devices=fleet.devices
 def read(k,test=False):
@@ -99,9 +99,37 @@ def read(k,test=False):
  except Exception as e:d['error']=type(e).__name__;print(k,e,flush=True)
  return k,d
 OFFLINE_KEYS={'采集失败','Tailscale 或子网转发异常（公网心跳正常）','疑似断网、停电或路由器离线（公网心跳超时）'}
+def _suppressed_key(key,win):
+ if not win['active_off']:return False
+ sup=win['suppress']
+ if key in OFFLINE_KEYS:return sup['offline']
+ if key=='公网心跳超时（Tailscale 正常）':return sup['heartbeat']
+ if key.startswith('DDNS ') or key.startswith('Web 不可达 '):return sup['ddns']
+ if key.endswith(' 丢包') or key.endswith(' 延迟过高'):return sup['links']
+ return False
+def _apply_window_silence(c,k,win,now_ts):
+ if not win['active_off']:return
+ st=state.get(k)
+ if not st:return
+ changed=False
+ for key in list(st.get('counts',{})):
+  if _suppressed_key(key,win) and key not in st.get('active',[]):
+   st['counts'].pop(key,None);changed=True
+ if win['clear_active_on_window']:
+  for key in list(st.get('active',[])):
+   if _suppressed_key(key,win):
+    st['active'].remove(key);st['counts'].pop(key,None);changed=True
+    c.execute('insert into events values(?,?,?)',(int(now_ts),k,'静默 · '+devices[k]['name']+' · '+key))
+ if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 def evaluate(c,k,d,cfg):
  opts=devices[k]['limits']
  cfg={**cfg,k:{**cfg.get(k,{}),**opts},'limits':{**cfg['limits'],**opts},**opts}
+ win=schedule.evaluate_window(devices[k],d['t'])
+ sup=win['suppress']
+ suppress_offline=win['active_off'] and sup['offline']
+ suppress_hb=win['active_off'] and sup['heartbeat']
+ suppress_ddns=win['active_off'] and sup['ddns']
+ suppress_links=win['active_off'] and sup['links']
  st=state.setdefault(k,{'counts':{},'active':[]})
  bad={}
  hb_row=c.execute('select t,ip from heartbeats where k=?',(k,)).fetchone()
@@ -109,18 +137,19 @@ def evaluate(c,k,d,cfg):
  hb_stale=bool(hb_row and (d['t']-hb_row[0])>hb_limit)
  if hb_row:d['hb']={'t':hb_row[0],'ip':hb_row[1]}
  if not d['ok']:
-  if hb_row and not hb_stale:bad['Tailscale 或子网转发异常（公网心跳正常）']=cfg['offline_checks']
-  elif hb_row and hb_stale:bad['疑似断网、停电或路由器离线（公网心跳超时）']=cfg['offline_checks']
-  else:bad['采集失败']=cfg['offline_checks']
+  if not suppress_offline:
+   if hb_row and not hb_stale:bad['Tailscale 或子网转发异常（公网心跳正常）']=cfg['offline_checks']
+   elif hb_row and hb_stale:bad['疑似断网、停电或路由器离线（公网心跳超时）']=cfg['offline_checks']
+   else:bad['采集失败']=cfg['offline_checks']
  else:
   st['prev']=d
-  if hb_row and hb_stale:bad['公网心跳超时（Tailscale 正常）']=cfg['offline_checks']
+  if hb_row and hb_stale and not suppress_hb:bad['公网心跳超时（Tailscale 正常）']=cfg['offline_checks']
   lim=cfg['limits']
   for item in d.get('dns',[]):
-   if item.get('error'):bad['DDNS '+item['domain']+' '+item['error']]=cfg['offline_checks']
+   if item.get('error') and not suppress_ddns:bad['DDNS '+item['domain']+' '+item['error']]=cfg['offline_checks']
    if item.get('cert_ok') is False:bad['证书异常 '+item['domain']]=1
    elif item.get('cert_days') is not None and item['cert_days']<lim['cert_days']:bad['证书即将到期 '+item['domain']]=1
-   if item.get('web_err'):bad['Web 不可达 '+item['domain']+' '+item['web_err']]=cfg['offline_checks']
+   if item.get('web_err') and not suppress_ddns:bad['Web 不可达 '+item['domain']+' '+item['web_err']]=cfg['offline_checks']
   day=date.today().isoformat()
   c.execute('insert into traffic values(?,?,?,?,?) on conflict(day,k) do update set rx=rx+excluded.rx,tx=tx+excluded.tx',(day,k,*d.get('delta',[0,0]),d['t']))
   if k=='ecs' and c.execute('select sum(tx) from traffic where day like ? and k=?',(day[:7]+'%',k)).fetchone()[0]>=lim['quota']*10**9:bad['月发送量超限']=1
@@ -136,9 +165,10 @@ def evaluate(c,k,d,cfg):
    if bt.get('read',0)>b_read or bt.get('write',0)>0 or bt.get('corrupt',0)>0:bad['Btrfs '+bt['mount']+' I/O 错误']=1
   for pool in d.get('pool',[]):
    if pool['status']!='ONLINE' or any(int(x)>0 for x in pool['counts'] if x.isdigit()) or 'No known data errors' not in pool['errors']:bad['ZFS 存储池异常']=1
-  for link,(n,r,ms) in d.get('links',{}).items():
-   if n and 100*(n-r)/n>=lim['loss']:bad[labels[link]+' 丢包']=cfg['high_checks']
-   if ms>=lim['latency']:bad[labels[link]+' 延迟过高']=cfg['high_checks']
+  if not suppress_links:
+   for link,(n,r,ms) in d.get('links',{}).items():
+    if n and 100*(n-r)/n>=lim['loss']:bad[labels[link]+' 丢包']=cfg['high_checks']
+    if ms>=lim['latency']:bad[labels[link]+' 延迟过高']=cfg['high_checks']
   for key,label in [('busy','CPU'),('ram','内存'),('hot','温度')]:
    if (d.get(key) or 0)>=cfg[k].get(key,cfg['limits'][key]):bad[label+'过高']=cfg['high_checks']
   for path,v in d['disk'].items():
@@ -147,7 +177,7 @@ def evaluate(c,k,d,cfg):
    if '_' in r:bad[r.split()[0]+' 阵列降级']=1
   for name in cfg[k].get('containers',[]):
    if not any(x.startswith(name+' Up ') and '(unhealthy)' not in x for x in d['container']):bad[name+' 容器异常']=2
- for key in set(st['counts'])|set(bad):
+ for key in set(st['counts'])|set(st['active'])|set(bad):
   if not d['ok'] and key not in OFFLINE_KEYS:continue
   active=key in st['active']
   if key in bad:
@@ -157,6 +187,11 @@ def evaluate(c,k,d,cfg):
   else:
    st['counts'].pop(key,None)
    if not active:continue
+   if _suppressed_key(key,win) and (not d['ok'] or key not in OFFLINE_KEYS):
+    if not win['clear_active_on_window']:continue
+    st['active'].remove(key)
+    c.execute('insert into events values(?,?,?)',(d['t'],k,'静默 · '+devices[k]['name']+' · '+key))
+    continue
    st['active'].remove(key)
   title=('恢复 · ' if active else '告警 · ')+devices[k]['name']+' · '+key
   c.execute('insert into events values(?,?,?)',(d['t'],k,title))
@@ -178,7 +213,9 @@ def report(c,day):
   if devices[k]['archived']:continue
   total,ok,cpu,ram,temp=c.execute("select count(*),sum(json_extract(data,'$.ok')),avg(json_extract(data,'$.busy')),max(json_extract(data,'$.ram')),max(json_extract(data,'$.hot')) from samples where t>=? and t<? and k=?",(start,end,k)).fetchone()
   rx,tx=c.execute('select rx,tx from traffic where day=? and k=?',(day,k)).fetchone() or (0,0)
-  lines.extend([devices[k]['name']+f'  成功 {ok or 0}/{total} 次  按设备采集计划',f'平均 CPU {round(cpu,1) if cpu!=None else "—"}%  最高内存 {ram or "—"}%  最高温度 {temp or "—"}°C',f'接收 {rx/1e9:.3f} GB  发送 {tx/1e9:.3f} GB',''])
+  mode=schedule.normalize_schedule(devices[k])['mode']
+  mode_note=' · 按计划关机' if mode=='scheduled' else ' · 按需开机' if mode=='on_demand' else ''
+  lines.extend([devices[k]['name']+f'  成功 {ok or 0}/{total} 次  按设备采集计划'+mode_note,f'平均 CPU {round(cpu,1) if cpu!=None else "—"}%  最高内存 {ram or "—"}%  最高温度 {temp or "—"}°C',f'接收 {rx/1e9:.3f} GB  发送 {tx/1e9:.3f} GB',''])
  for x in links(c,start,end).values():
   lines.append(x['name']+('  平均 %s ms  丢包 %s%%'%(x['avg'] if x['avg']!=None else '—',x['loss']) if x['count'] else '  无样本'))
  dns_all=[]
@@ -202,10 +239,16 @@ def read_with_dns(k):
  return k,d
 def tick(results):
  cfg=config()
+ now_ts=time.time()
  with db() as c:
+  for k,item in list(devices.items()):
+   if item['enabled']:
+    _apply_window_silence(c,k,schedule.evaluate_window(item,now_ts),now_ts)
   for k,d in results:
+   win=schedule.evaluate_window(devices[k],d['t'])
    evaluate(c,k,d,cfg)
-   c.execute('insert or replace into samples values(?,?,?)',(d['t'],k,json.dumps(d)))
+   if d['ok'] or not (win['active_off'] and win['suppress']['offline']):
+    c.execute('insert or replace into samples values(?,?,?)',(d['t'],k,json.dumps(d)))
   now=time.localtime()
   if cfg['daily'] and cfg['smtp']['enabled'] and now.tm_hour>=cfg['hour']:
    day=str(date.today()-timedelta(days=1))
@@ -233,9 +276,14 @@ def loop():
       del pending[k]
       if old==item and item['enabled']:results.append(f.result())
      if not item['enabled']:due.pop(k,None);continue
-     if now>=due.get(k,(0,None))[0] or due[k][1]!=item:
+     win=schedule.evaluate_window(item,now)
+     if win['mode']=='scheduled' and win['in_window']:
+      if win['window_action']=='skip':due.pop(k,None);continue
+      step=win['probe_interval']
+     else:step=item['interval']
+     if now>=due.get(k,(0,None,None))[0] or due[k][1]!=item or due[k][2]!=step:
       pending[k]=(pool.submit(read_with_dns,k),item)
-      due[k]=(now+item['interval'],item)
+      due[k]=(now+step,item,step)
     if results or now-last>=60:
      with fleet.lock:
       tick([(k,d) for k,d in results if k in devices and devices[k]['enabled']])
@@ -244,17 +292,21 @@ def loop():
    time.sleep(1)
 def api():
  with db() as c:
+  now=int(time.time())
   data={}
   for k,item in list(devices.items()):
    if item['archived']:continue
    row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
    d=json.loads(row[0]) if row else dict(ok=False,t=0)
-   d.update(name=item['name'],ip=item['host'] or cfg_env.PRIVATE_IP or '127.0.0.1',active=state.get(k,{}).get('active',[]) if item['enabled'] else [],enabled=item['enabled'],interval=item['interval'],group=item['group'])
+   win=schedule.evaluate_window(item,now)
+   fresh=bool(item['enabled'] and d.get('ok') and (now-d.get('t',0))<max(150,item['interval']*2+30))
+   scheduled_off=bool(item['enabled'] and not fresh and win['active_off'] and win['suppress']['offline'])
+   power_state='paused' if not item['enabled'] else 'online' if fresh else ('scheduled_off' if win['mode']=='scheduled' and win['active_off'] else 'on_demand_off' if win['mode']=='on_demand' else 'offline')
+   d.update(name=item['name'],ip=item['host'] or cfg_env.PRIVATE_IP or '127.0.0.1',active=state.get(k,{}).get('active',[]) if item['enabled'] else [],enabled=item['enabled'],interval=item['interval'],group=item['group'],schedule=schedule.normalize_schedule(item),scheduled_off=scheduled_off,schedule_active=win['active_off'],schedule_mode=win['mode'],schedule_label=win['label'],suppress=win['suppress'],power_state=power_state)
    d['hist']=list(c.execute("select t,json_extract(data,'$.busy'),json_extract(data,'$.ram'),json_extract(data,'$.rx'),json_extract(data,'$.tx') from samples where t>? and k=? order by t",(time.time()-21600,k)))
    data[k]=d
   hb={k:[t,ip] for k,t,ip in c.execute('select k,t,ip from heartbeats')}
   mac_names={m:n for m,n in c.execute('select mac,name from mac_names')}
-  now=int(time.time())
   cfg=config()
   return json.dumps(dict(data=data,devices=dict(devices),hb=hb,mac_names=mac_names,events=list(c.execute('select t,msg from events order by t desc limit 50')),mail=cfg['smtp']['enabled'],pending=c.execute('select count(*) from queue').fetchone()[0],links=links(c,now-86400,now+1),traffic=list(c.execute('select day,k,rx,tx,first from traffic order by day desc limit 1500')),limits=cfg['limits'])).encode()
 def validate(payload):
@@ -295,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
    if not self.auth():return
    try:
     length=int(self.headers['Content-Length'])
-    if not 0<length<8192:raise ValueError()
+    if not 0<length<32768:raise ValueError()
     result=fleet.change(json.loads(self.rfile.read(length)),read)
     return self.reply(json.dumps(result).encode())
    except Exception as exc:return self.reply(json.dumps(dict(error=str(exc) if type(exc)==ValueError and str(exc) else '请检查设备信息和 SSH 主机身份')).encode(),code=400)

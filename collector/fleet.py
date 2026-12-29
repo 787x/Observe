@@ -1,5 +1,6 @@
 import json,subprocess as sp,threading,uuid,re,os,base64,ipaddress
 from pathlib import Path
+import schedule
 lock=threading.RLock()
 devices={}
 def init(db,hosts,names):
@@ -9,9 +10,12 @@ def init(db,hosts,names):
   c.execute('create table if not exists devices(id text primary key, value text)')
   for k,t in hosts.items():
    u,_,ip=t.partition('@')
-   d=dict(id=k,name=names[k],user=u,host=ip,port=22,group='远端' if ip else '本机',interval=60,enabled=True,limits={},archived=False,legacy=True)
+   d=dict(id=k,name=names[k],user=u,host=ip,port=22,group='远端' if ip else '本机',interval=60,enabled=True,limits={},schedule=schedule.default_schedule(),archived=False,legacy=True)
    c.execute('insert or ignore into devices values(?,?)',(k,json.dumps(d)))
-  devices.update({k:json.loads(v) for k,v in c.execute('select * from devices')})
+  for k,v in c.execute('select * from devices'):
+   item=json.loads(v)
+   item['schedule']=schedule.normalize_schedule(item)
+   devices[k]=item
 def save(d):
  with connect() as c:c.execute('insert or replace into devices values(?,?)',(d['id'],json.dumps(d)))
  devices[d['id']]=d
@@ -47,7 +51,7 @@ def change(x,reader):
   if op=='save':
    if not d:
     if k:raise ValueError('设备不存在')
-    k='dev'+uuid.uuid4().hex[:16];d=dict(id=k,enabled=False,archived=False)
+    k='dev'+uuid.uuid4().hex[:16];d=dict(id=k,enabled=False,archived=False,schedule=schedule.default_schedule())
    for field in ('name','group'):
     v=x[field].strip()
     if not re.fullmatch(r'[\w .()（）·-]{1,48}',v):raise ValueError('名称和分组请使用文字、数字、空格或短横线')
@@ -61,6 +65,8 @@ def change(x,reader):
     val=int(v) if key.endswith('checks') else float(v)
     if not 0<val<=(100 if key in ('busy','ram','disk','loss') else 100000):raise ValueError('阈值超出范围')
     d['limits'][key]=val
+   if 'schedule' in x:d['schedule']=schedule.validate_schedule(x['schedule'])
+   else:d['schedule']=schedule.normalize_schedule(d)
    if k!='ecs':
     h=x['host'].strip();u=x['user'].strip();p=int(x['port'])
     if not re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}',u) or not 1<=p<=65535:raise ValueError('检查用户名与端口')

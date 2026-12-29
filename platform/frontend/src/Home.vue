@@ -94,8 +94,18 @@ function bytes(n){
  return num(n,[' B',' KiB',' MiB',' GiB',' TiB'][i])
 }
 const hosts=computed(()=>Object.entries(props.a?.data||{}))
+const isScheduledOff=d=>Boolean(d?.scheduled_off||d?.power_state==='scheduled_off'||d?.power_state==='on_demand_off')
+function hostState(d){
+ if(!d.enabled)return {cls:'muted',text:'暂停'}
+ if(props.up(d))return {cls:'good',text:'● 在线'}
+ if(d.power_state==='scheduled_off'||(d.scheduled_off&&d.schedule_mode==='scheduled'))return {cls:'muted',text:'计划关机'}
+ if(d.power_state==='on_demand_off'||(d.scheduled_off&&d.schedule_mode==='on_demand'))return {cls:'muted',text:'按需离线'}
+ return {cls:'red',text:'离线'}
+}
 const onlineCount=computed(()=>hosts.value.filter(([,d])=>props.up(d)).length)
 const enabledHosts=computed(()=>hosts.value.filter(([,d])=>d.enabled))
+const scheduledOffCount=computed(()=>hosts.value.filter(([,d])=>d.enabled&&!props.up(d)&&isScheduledOff(d)).length)
+const expectedOnlineCount=computed(()=>Math.max(0,enabledHosts.value.length-scheduledOffCount.value))
 const links=computed(()=>Object.entries(props.a?.links||{}))
 const wifiCount=computed(()=>hosts.value.reduce((sum,[,d])=>sum+(props.up(d)&&d.wifi?d.wifi.length:0),0))
 const maxDisk=computed(()=>Math.max(0,...hosts.value.map(([,d])=>Number(d.used)||0)))
@@ -122,7 +132,8 @@ const todos=computed(()=>{
  const items=[]
  const now=Date.now()/1000
  for(const [k,d] of hosts.value){
-  if(d.enabled&&!props.up(d))items.push({level:'red',title:`设备离线：${d.name}`,detail:`上次采样 ${fmt(d.t)}`,hash:'#overview'})
+  const silentTodo=isScheduledOff(d)&&d.suppress?.home_todo!==false
+  if(d.enabled&&!props.up(d)&&!silentTodo)items.push({level:'red',title:`设备离线：${d.name}`,detail:`上次采样 ${fmt(d.t)}`,hash:'#overview'})
   else if(d.active?.length)items.push({level:'amber',title:`监控告警：${d.name}`,detail:`${d.active.length} 项活动告警`,hash:'#events'})
  }
  const h=home.value
@@ -137,7 +148,9 @@ const todos=computed(()=>{
   if(h.storage.staged)items.push({level:'amber',title:`${h.storage.staged} 个文件暂存待补传`,detail:'等待目标存储恢复后自动同步',hash:'#business'})
   if(h.events.failed_events||h.events.failed_mail)items.push({level:'amber',title:'事件或通知邮件存在失败重试',detail:`事件 ${h.events.failed_events} · 邮件 ${h.events.failed_mail}`,hash:'#notifications'})
   for(const p of h.events.pulses||[]){
-   if(now-p.received>900)items.push({level:'amber',title:`心跳超时：${p.site}`,detail:`上次收到 ${fmt(p.received)}`,hash:'#notifications'})
+   const dev=props.a?.data?.[p.site]
+   const silentHb=dev&&dev.schedule_active&&dev.suppress?.heartbeat!==false
+   if(now-p.received>900&&!silentHb)items.push({level:'amber',title:`心跳超时：${p.site}`,detail:`上次收到 ${fmt(p.received)}`,hash:'#notifications'})
   }
   if(h.cert&&h.cert.days_left<3)items.push({level:h.cert.days_left<1?'red':'amber',title:'HTTPS 证书临近到期',detail:`剩余 ${h.cert.days_left} 天`,hash:'#ddns'})
  }
@@ -156,7 +169,7 @@ const searchPool=computed(()=>{
   for(const it of g.items)pool.push({type:'页面',title:it.name,sub:it.desc,hash:it.hash})
  }
  for(const [k,d] of hosts.value){
-  pool.push({type:'设备',title:d.name,sub:`${d.group} · ${d.ip} · ${props.up(d)?'在线':'离线'}`,hash:'#overview'})
+  pool.push({type:'设备',title:d.name,sub:`${d.group} · ${d.ip} · ${hostState(d).text.replace(/^●\s*/,'')}`,hash:'#overview'})
   for(const w of d.wifi||[]){
    const nm=props.a?.aliases?.[w[1]?.toLowerCase()]||w[6]||w[1]
    pool.push({type:'无线终端',title:nm,sub:`${d.name} · ${w[7]} · ${w[5]}`,hash:'#wifi'})
@@ -361,8 +374,8 @@ watch(selectedProject,()=>load(false))
     <div class="kpi-grid">
      <a href="#overview" class="kpi">
       <small>在线设备</small>
-      <strong :class="onlineCount===enabledHosts.length?'good':'red'">{{onlineCount}} / {{enabledHosts.length}}</strong>
-      <small>Wi-Fi 终端 {{wifiCount}} 台</small>
+      <strong :class="onlineCount>=expectedOnlineCount?'good':'red'">{{onlineCount}} / {{expectedOnlineCount}}</strong>
+      <small>{{scheduledOffCount?`计划离线 ${scheduledOffCount} 台 · `:''}}Wi-Fi 终端 {{wifiCount}} 台</small>
      </a>
      <a href="#execution" class="kpi">
       <small>执行节点</small>
@@ -419,7 +432,7 @@ watch(selectedProject,()=>load(false))
      <a v-for="[k,d] in hosts" :key="k" href="#overview" class="host-row">
       <div class="h-top">
        <b>{{d.name}}</b>
-       <span :class="!d.enabled?'muted':up(d)?'good':'red'">{{!d.enabled?'暂停':up(d)?'● 在线':'离线'}}</span>
+       <span :class="hostState(d).cls">{{hostState(d).text}}</span>
       </div>
       <div class="h-nums">
        <span>CPU {{num(d.busy,'%')}}</span>

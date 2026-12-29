@@ -1,0 +1,399 @@
+import contextlib
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COLLECTOR_DIR = str(ROOT / 'collector')
+BACKEND_DIR = str(ROOT / 'platform' / 'backend')
+if COLLECTOR_DIR not in sys.path:
+    sys.path.insert(0, COLLECTOR_DIR)
+
+import schedule as sched_mod
+
+
+def _ts_shanghai(year, month, day, hour, minute):
+    tz = timezone(timedelta(hours=8))
+    return datetime(year, month, day, hour, minute, tzinfo=tz).timestamp()
+
+
+def _load_fresh_collector(monkeypatch, tmp_path):
+    tmp = str(tmp_path)
+    monkeypatch.setenv('OBSERVE_DATA_DIR', tmp)
+    for mod in ('observe', 'fleet', 'ddns'):
+        sys.modules.pop(mod, None)
+    return tmp
+
+
+def test_validate_schedule_defaults_and_normalization():
+    d = sched_mod.validate_schedule(None)
+    assert d['mode'] == 'always_on'
+    assert d['timezone'] == 'Asia/Shanghai'
+    assert d['clear_active_on_window'] is False
+    assert d['suppress']['offline'] is True
+
+    custom = sched_mod.validate_schedule({
+        'mode': 'scheduled',
+        'timezone': 'UTC',
+        'windows': [{'days': [5, 1, 5], 'start': '23:30', 'end': '07:00', 'label': ' 夜间 '}],
+        'grace_before': 3,
+        'grace_after': 15,
+        'window_action': 'probe',
+        'probe_interval': 600,
+        'clear_active_on_window': True,
+        'suppress': {'offline': True, 'heartbeat': False, 'ddns': True, 'links': False, 'home_todo': True},
+    })
+    assert custom['windows'][0]['days'] == [1, 5]
+    assert custom['windows'][0]['label'] == '夜间'
+    assert custom['clear_active_on_window'] is True
+    assert custom['suppress']['heartbeat'] is False
+
+
+@pytest.mark.parametrize('payload', [
+    {'mode': 'unknown'},
+    {'mode': 'scheduled', 'windows': []},
+    {'mode': 'scheduled', 'timezone': 'Invalid/Zone_XYZ', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'windows': [{'days': [], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'windows': [{'days': [8], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'windows': [{'days': [1], 'start': '25:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'grace_before': -1, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'grace_after': 181, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'window_action': 'invalid', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'probe_interval': 30, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'suppress': {'offline': 'yes'}, 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
+    {'mode': 'scheduled', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}] * 15},
+    {'mode': 'scheduled', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00', 'label': 'line1\nline2'}]},
+])
+def test_validate_schedule_rejects_invalid(payload):
+    with pytest.raises(ValueError):
+        sched_mod.validate_schedule(payload)
+
+
+def test_evaluate_window_overnight_sunday_to_monday_and_grace():
+    # 2026-12-27 is Sunday (isoweekday=7), 2026-12-28 is Monday (isoweekday=1)
+    sched = sched_mod.validate_schedule({
+        'mode': 'scheduled',
+        'timezone': 'Asia/Shanghai',
+        'windows': [{'days': [7], 'start': '23:30', 'end': '07:00', 'label': '周日夜间'}],
+        'grace_before': 5,
+        'grace_after': 10,
+    })
+    assert not sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 27, 23, 20))['active_off']
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 27, 23, 26))
+    assert r['active_off'] and r['in_grace'] and not r['in_window']
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 3, 15))
+    assert r['active_off'] and r['in_window'] and not r['in_grace']
+    assert r['label'] == '周日夜间'
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 7, 5))
+    assert r['active_off'] and r['in_grace'] and not r['in_window']
+    assert not sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 7, 15))['active_off']
+
+
+def test_evaluate_window_fullday_and_grace_crossing_midnight():
+    # 2026-12-26 is Saturday (6), 2026-12-28 is Monday (1), 2026-12-29 is Tuesday (2)
+    sched = sched_mod.validate_schedule({
+        'mode': 'scheduled',
+        'timezone': 'Asia/Shanghai',
+        'windows': [
+            {'days': [6], 'start': '00:00', 'end': '00:00', 'label': '周六全天'},
+            {'days': [2], 'start': '00:02', 'end': '06:00', 'label': '周二凌晨'},
+        ],
+        'grace_before': 5,
+        'grace_after': 0,
+    })
+    assert sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 26, 14, 0))['in_window']
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 23, 58))
+    assert r['active_off'] and r['in_grace']
+
+
+def test_evaluate_window_on_demand_and_utc_timezone():
+    sched = sched_mod.validate_schedule({'mode': 'on_demand'})
+    r = sched_mod.evaluate_window(sched, _ts_shanghai(2026, 12, 28, 12, 0))
+    assert r['active_off'] is True
+    assert r['in_window'] is False
+    assert r['mode'] == 'on_demand'
+
+    utc_sched = sched_mod.validate_schedule({
+        'mode': 'scheduled',
+        'timezone': 'UTC',
+        'windows': [{'days': [1], 'start': '10:00', 'end': '12:00'}],
+        'grace_before': 0,
+        'grace_after': 0,
+    })
+    # Monday 18:30 Shanghai == Monday 10:30 UTC
+    assert sched_mod.evaluate_window(utc_sched, _ts_shanghai(2026, 12, 28, 18, 30))['in_window'] is True
+    # Monday 10:30 Shanghai == Monday 02:30 UTC
+    assert sched_mod.evaluate_window(utc_sched, _ts_shanghai(2026, 12, 28, 10, 30))['in_window'] is False
+
+
+def test_fleet_change_persists_and_normalizes_legacy_devices(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+
+        # Legacy row without schedule key in SQLite
+        with contextlib.closing(observe.db()) as c:
+            legacy = dict(id='old1', name='旧设备', user='obs', host='10.0.0.9', port=22, group='家庭', interval=60, enabled=True, limits={}, archived=False, legacy=True)
+            c.execute('insert or replace into devices values(?,?)', ('old1', json.dumps(legacy)))
+            c.commit()
+        fleet.devices.clear()
+        fleet.init(observe.db, observe.hosts, observe.names)
+        assert fleet.devices['old1']['schedule']['mode'] == 'always_on'
+
+        # Save valid schedule via fleet.change
+        res = fleet.change({
+            'op': 'save',
+            'id': 'ecs',
+            'name': '本机',
+            'group': '本机',
+            'interval': 60,
+            'limits': {},
+            'schedule': {
+                'mode': 'scheduled',
+                'timezone': 'Asia/Shanghai',
+                'windows': [{'days': [1, 2, 3, 4, 5], 'start': '01:00', 'end': '06:00', 'label': '凌晨维护'}],
+                'grace_before': 5,
+                'grace_after': 10,
+                'window_action': 'probe',
+                'probe_interval': 300,
+                'clear_active_on_window': False,
+                'suppress': {'offline': True, 'heartbeat': True, 'ddns': True, 'links': True, 'home_todo': True},
+            },
+        }, observe.read)
+        assert res['id'] == 'ecs'
+        assert fleet.devices['ecs']['schedule']['mode'] == 'scheduled'
+        assert fleet.devices['ecs']['schedule']['windows'][0]['label'] == '凌晨维护'
+
+        # Invalid schedule is rejected without corrupting saved config
+        with pytest.raises(ValueError):
+            fleet.change({
+                'op': 'save',
+                'id': 'ecs',
+                'name': '本机',
+                'group': '本机',
+                'interval': 60,
+                'limits': {},
+                'schedule': {'mode': 'scheduled', 'windows': []},
+            }, observe.read)
+        assert fleet.devices['ecs']['schedule']['mode'] == 'scheduled'
+        if hasattr(observe, 'c'):
+            observe.c.close()
+
+
+def test_collector_evaluate_and_clear_active_policy(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+
+        dev = {
+            'id': 'nas1',
+            'name': '家用 NAS',
+            'user': 'obs',
+            'host': '10.0.0.2',
+            'port': 22,
+            'group': '家庭',
+            'interval': 60,
+            'enabled': True,
+            'limits': {'offline_checks': 2},
+            'schedule': sched_mod.validate_schedule({
+                'mode': 'scheduled',
+                'timezone': 'Asia/Shanghai',
+                'windows': [{'days': [1, 2, 3, 4, 5, 6, 7], 'start': '23:00', 'end': '07:00', 'label': '夜间关机'}],
+                'grace_before': 5,
+                'grace_after': 10,
+                'clear_active_on_window': False,
+            }),
+            'archived': False,
+        }
+        fleet.save(dev)
+
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+
+        # 1) Pre-window transient failure (1 < offline_checks=2) gets cleared upon entering window
+        t_pre = int(_ts_shanghai(2026, 12, 28, 22, 50))
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_pre}, cfg)
+            c.commit()
+        assert observe.state['nas1']['counts'].get('采集失败') == 1
+        t_off = int(_ts_shanghai(2026, 12, 28, 23, 30))
+        observe.tick([('nas1', {'ok': False, 't': t_off})])
+        assert observe.state['nas1']['counts'].get('采集失败') is None
+        assert observe.state['nas1']['active'] == []
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute('select count(*) from events where k=?', ('nas1',)).fetchone()[0] == 0
+            assert c.execute('select count(*) from samples where k=?', ('nas1',)).fetchone()[0] == 0
+
+        # 2) Outside off window & after grace_after (07:20): failures DO trigger offline alert
+        t_on = int(_ts_shanghai(2026, 12, 29, 7, 20))
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_on}, cfg)
+            assert '采集失败' not in observe.state['nas1']['active']  # fresh count=1, not carried over
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_on + 60}, cfg)
+            c.commit()
+        assert '采集失败' in observe.state['nas1']['active']
+
+        # 3) Entering off window next night with clear_active_on_window=False: keep active alert
+        t_night = int(_ts_shanghai(2026, 12, 29, 23, 30))
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_night}, cfg)
+            c.commit()
+        assert '采集失败' in observe.state['nas1']['active']
+
+        # 4) Device powers on normally -> alert recovers; DDNS suppressed but cert_days<14 still alerts
+        good_sample = {
+            'ok': True, 't': t_night + 60, 'busy': 10.0, 'ram': 20.0, 'used': 30,
+            'disk': {'/': [100, 30, 30]}, 'raid': [], 'container': [], 'smart': [],
+            'btrfs': [], 'pool': [], 'links': {}, 'delta': [0, 0],
+            'dns': [{'domain': 'nas.example.com', 'error': '查询失败', 'web_err': '连接超时', 'cert_ok': True, 'cert_days': 5}],
+        }
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', good_sample, cfg)
+            c.commit()
+        assert '采集失败' not in observe.state['nas1']['active']
+        assert '证书即将到期 nas.example.com' in observe.state['nas1']['active']
+        assert not any(a.startswith(('DDNS ', 'Web 不可达 ')) for a in observe.state['nas1']['active'])
+
+        # 5) With clear_active_on_window=True: entering window silences active offline alert
+        dev['schedule']['clear_active_on_window'] = True
+        fleet.save(dev)
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_on + 120}, cfg)
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_on + 180}, cfg)
+            c.commit()
+        assert '采集失败' in observe.state['nas1']['active']
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'nas1', {'ok': False, 't': t_night + 120}, cfg)
+            c.commit()
+        assert '采集失败' not in observe.state['nas1']['active']
+        with contextlib.closing(observe.db()) as c:
+            ev = [r[0] for r in c.execute('select msg from events where k=? order by rowid desc limit 1', ('nas1',))]
+        assert ev and ev[0].startswith('静默 · ')
+        if hasattr(observe, 'c'):
+            observe.c.close()
+
+
+def test_collector_granular_suppress_flags_and_report(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+
+        monkeypatch.setitem(observe.cfg_env.LINKS, 'l1', ['box1', '主链路'])
+        monkeypatch.setitem(observe.labels, 'l1', '主链路')
+        dev = {
+            'id': 'box1',
+            'name': '工作站',
+            'user': 'obs',
+            'host': '10.0.0.3',
+            'port': 22,
+            'group': '办公',
+            'interval': 60,
+            'enabled': True,
+            'limits': {'offline_checks': 1, 'high_checks': 1},
+            'schedule': sched_mod.validate_schedule({
+                'mode': 'on_demand',
+                'suppress': {'offline': False, 'heartbeat': False, 'ddns': False, 'links': False, 'home_todo': True},
+            }),
+            'archived': False,
+        }
+        fleet.save(dev)
+        cfg = observe.config()
+        t_now = int(_ts_shanghai(2026, 12, 28, 12, 0))
+
+        # With suppress flags disabled, offline / heartbeat / links / ddns still trigger
+        with contextlib.closing(observe.db()) as c:
+            c.execute('insert or replace into heartbeats values(?,?,?,?)', ('box1', t_now - 600, '1.2.3.4', '{}'))
+            observe.evaluate(c, 'box1', {'ok': False, 't': t_now}, cfg)
+            assert '疑似断网、停电或路由器离线（公网心跳超时）' in observe.state['box1']['active']
+            observe.evaluate(c, 'box1', {
+                'ok': True, 't': t_now + 60, 'busy': 5.0, 'ram': 10.0, 'used': 20,
+                'disk': {'/': [100, 20, 20]}, 'raid': [], 'container': [], 'smart': [],
+                'btrfs': [], 'pool': [], 'links': {'l1': [4, 0, 500.0]}, 'delta': [0, 0],
+                'dns': [{'domain': 'box.example.com', 'error': 'NXDOMAIN'}],
+            }, cfg)
+            c.commit()
+        active = set(observe.state['box1']['active'])
+        assert '公网心跳超时（Tailscale 正常）' in active
+        assert '主链路 丢包' in active
+        assert '主链路 延迟过高' in active
+        assert 'DDNS box.example.com NXDOMAIN' in active
+
+        # Report annotates on_demand mode
+        with contextlib.closing(observe.db()) as c:
+            rep = observe.report(c, '2026-12-28')
+        assert '按需开机' in rep
+        if hasattr(observe, 'c'):
+            observe.c.close()
+
+
+def test_collector_api_power_states(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+
+        t_window = _ts_shanghai(2026, 12, 28, 3, 0)
+        monkeypatch.setattr(observe.time, 'time', lambda: t_window)
+
+        fleet.save({
+            'id': 'sched1', 'name': '定时机', 'user': 'u', 'host': '10.0.0.10', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.validate_schedule({
+                'mode': 'scheduled',
+                'windows': [{'days': [1, 2, 3, 4, 5, 6, 7], 'start': '00:00', 'end': '06:00', 'label': '深夜关机'}],
+            }),
+        })
+        fleet.save({
+            'id': 'ondem1', 'name': '按需机', 'user': 'u', 'host': '10.0.0.11', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.validate_schedule({'mode': 'on_demand'}),
+        })
+        fleet.save({
+            'id': 'paused1', 'name': '暂停机', 'user': 'u', 'host': '10.0.0.12', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': False, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.default_schedule(),
+        })
+        fleet.save({
+            'id': 'down1', 'name': '故障机', 'user': 'u', 'host': '10.0.0.13', 'port': 22,
+            'group': '家', 'interval': 60, 'enabled': True, 'limits': {}, 'archived': False,
+            'schedule': sched_mod.default_schedule(),
+        })
+        with contextlib.closing(observe.db()) as c:
+            c.execute('insert or replace into samples values(?,?,?)', (int(t_window), 'ecs', json.dumps({'ok': True, 't': int(t_window)})))
+            c.commit()
+
+        payload = json.loads(observe.api().decode('utf-8'))['data']
+        assert payload['ecs']['power_state'] == 'online'
+        assert payload['ecs']['scheduled_off'] is False
+        assert payload['sched1']['power_state'] == 'scheduled_off'
+        assert payload['sched1']['scheduled_off'] is True
+        assert payload['sched1']['schedule_label'] == '深夜关机'
+        assert payload['ondem1']['power_state'] == 'on_demand_off'
+        assert payload['ondem1']['scheduled_off'] is True
+        assert payload['paused1']['power_state'] == 'paused'
+        assert payload['down1']['power_state'] == 'offline'
+        assert payload['down1']['scheduled_off'] is False
+        if hasattr(observe, 'c'):
+            observe.c.close()
+
+
+def test_endpoints_snapshot_exposes_scheduled_off():
+    if BACKEND_DIR not in sys.path:
+        sys.path.insert(0, BACKEND_DIR)
+    import endpoints
+    snap = endpoints.snapshot(
+        {'data': {'nas1': {'ok': False, 'enabled': True, 't': 100, 'scheduled_off': True}}, 'links': {}},
+        None,
+    )
+    assert 'scheduled_off' in endpoints.FIELDS['devices']
+    assert snap['devices'][0]['scheduled_off'] is True
+    assert snap['devices'][0]['online'] is False
+
+
+def test_built_frontend_contains_schedule_ui():
+    monitor_js = (ROOT / 'platform' / 'frontend' / 'dist' / 'monitor.js').read_text(encoding='utf-8')
+    for token in ('schedDefault', 'syncSchedUI', 'deviceTag', 'clear_active_on_window'):
+        assert token in monitor_js
