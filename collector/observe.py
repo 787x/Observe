@@ -142,22 +142,34 @@ def evaluate(c,k,d,cfg,win=None):
  hb_limit=max(180,cfg['offline_checks']*60+30)
  hb_stale=bool(hb_row and (d['t']-hb_row[0])>hb_limit)
  if hb_row:d['hb']={'t':hb_row[0],'ip':hb_row[1]}
+ # HTTPS is probed independently of SSH. Unknown results cannot confirm recovery.
+ lim=cfg['limits']
+ for item in d.get('dns',[]):
+  invalid='证书异常 '+item['domain']
+  expiring='证书即将到期 '+item['domain']
+  if item.get('cert_ok') is False:
+   bad[invalid]=1
+   continue
+  if item.get('cert_ok') is True:healthy.add(invalid)
+  if item.get('cert_days') is not None:
+   if item['cert_days']<lim['cert_days']:bad[expiring]=1
+   else:healthy.add(expiring)
  if not d['ok']:
   if not suppress_offline:
-   if hb_row and not hb_stale:bad['Tailscale 或子网转发异常（公网心跳正常）']=cfg['offline_checks']
+   # Keep one incident until collection succeeds, even if heartbeat status changes.
+   incident=next((key for key in st['active'] if key in OFFLINE_KEYS),None)
+   if incident:bad[incident]=cfg['offline_checks']
+   elif hb_row and not hb_stale:bad['Tailscale 或子网转发异常（公网心跳正常）']=cfg['offline_checks']
    elif hb_row and hb_stale:bad['疑似断网、停电或路由器离线（公网心跳超时）']=cfg['offline_checks']
    else:bad['采集失败']=cfg['offline_checks']
  else:
   st['prev']=d
   if hb_row and not hb_stale:healthy.add('公网心跳超时（Tailscale 正常）')
   if hb_row and hb_stale and not suppress_hb:bad['公网心跳超时（Tailscale 正常）']=cfg['offline_checks']
-  lim=cfg['limits']
   for item in d.get('dns',[]):
    if item.get('error')=='':healthy_domains.append('DDNS '+item['domain']+' ')
    if item.get('web_err')=='' and item.get('cert_ok') is not False:healthy_domains.append('Web 不可达 '+item['domain']+' ')
    if item.get('error') and not suppress_ddns:bad['DDNS '+item['domain']+' '+item['error']]=cfg['offline_checks']
-   if item.get('cert_ok') is False:bad['证书异常 '+item['domain']]=1
-   elif item.get('cert_days') is not None and item['cert_days']<lim['cert_days']:bad['证书即将到期 '+item['domain']]=1
    if item.get('web_err') and not suppress_ddns:bad['Web 不可达 '+item['domain']+' '+item['web_err']]=cfg['offline_checks']
   day=date.today().isoformat()
   c.execute('insert into traffic values(?,?,?,?,?) on conflict(day,k) do update set rx=rx+excluded.rx,tx=tx+excluded.tx',(day,k,*d.get('delta',[0,0]),d['t']))
@@ -192,7 +204,9 @@ def evaluate(c,k,d,cfg,win=None):
   for name in cfg[k].get('containers',[]):
    if not any(x.startswith(name+' Up ') and '(unhealthy)' not in x for x in d['container']):bad[name+' 容器异常']=2
  for key in set(st['counts'])|set(st['active'])|set(bad):
-  if not d['ok'] and key not in OFFLINE_KEYS:continue
+  if key.startswith(('证书异常 ','证书即将到期 ')):
+   if key not in bad and key not in healthy:continue
+  elif not d['ok'] and key not in OFFLINE_KEYS:continue
   active=key in st['active']
   if key in bad:
    st['counts'][key]=st['counts'].get(key,0)+1

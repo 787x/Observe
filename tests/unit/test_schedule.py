@@ -55,6 +55,10 @@ def test_validate_schedule_defaults_and_normalization():
 
 @pytest.mark.parametrize('payload', [
     {'mode': 'unknown'},
+    {'mode': 'scheduled', 'windows': [{'days': [1.9], 'start': '01:00', 'end': '02:00'}]},
+    {'grace_before': 0.5},
+    {'grace_after': 1.5},
+    {'probe_interval': 300.5},
     {'mode': 'scheduled', 'windows': []},
     {'mode': 'scheduled', 'timezone': 'Invalid/Zone_XYZ', 'windows': [{'days': [1], 'start': '01:00', 'end': '02:00'}]},
     {'mode': 'scheduled', 'windows': [{'days': [], 'start': '01:00', 'end': '02:00'}]},
@@ -509,6 +513,89 @@ def test_probe_window_does_not_revive_stale_or_failed_samples(monkeypatch, tmp_p
         observe.tick([('ecs', dict(good, t=now))])
         assert status()['power_state'] == 'online'
         assert 'silent_failure' not in observe.state['ecs']
+        observe.c.close()
+
+
+@pytest.mark.parametrize('end,expected', [
+    ('23:00', 'online'), ('23:05', 'online'), ('22:59', 'scheduled_off'),
+])
+def test_probe_freshness_across_window_boundaries(monkeypatch, tmp_path, end, expected):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        now = int(_ts_shanghai(2026, 12, 28, 23, 0))
+        monkeypatch.setattr(observe.time, 'time', lambda: now)
+        observe.devices['ecs'].update(interval=60, schedule={
+            'mode': 'scheduled', 'window_action': 'probe', 'probe_interval': 900,
+            'windows': [
+                {'days': [1], 'start': '23:00', 'end': '02:00'},
+                {'days': [1], 'start': '22:20', 'end': end},
+            ],
+        })
+        observe.tick([('ecs', dict(ok=True, t=now-600, disk={}, raid=[], container=[]))])
+        status = json.loads(observe.api())['data']['ecs']
+        assert status['power_state'] == expected
+        assert status['effective_interval'] == (900 if expected == 'online' else 60)
+        observe.c.close()
+
+
+def test_certificates_are_independent_of_ssh_and_require_confirmed_recovery(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs']['schedule'] = {'mode': 'on_demand'}
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        t = int(_ts_shanghai(2026, 12, 28, 12, 0))
+        expiry = '证书即将到期 a.test'
+        invalid = '证书异常 b.test'
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'ecs', dict(ok=False, t=t, dns=[
+                dict(domain='a.test', cert_ok=True, cert_days=1),
+                dict(domain='b.test', cert_ok=False),
+            ]), cfg)
+            active = observe.state['ecs']['active']
+            assert set(active) == {expiry, invalid}
+            observe.evaluate(c, 'ecs', dict(ok=True, t=t+60, disk={}, raid=[], container=[], dns=[
+                dict(domain='a.test', cert_ok=None, cert_days=None, web_err='连接超时'),
+                dict(domain='other.test', cert_ok=True, cert_days=90),
+            ]), cfg)
+            assert set(active) == {expiry, invalid}
+            assert c.execute("select count(*) from queue where title like '恢复%'").fetchone()[0] == 0
+            observe.evaluate(c, 'ecs', dict(ok=False, t=t+120, dns=[
+                dict(domain='a.test', cert_ok=True, cert_days=90),
+                dict(domain='b.test', cert_ok=True, cert_days=90),
+            ]), cfg)
+            assert not active
+            assert c.execute("select count(*) from queue where title like '恢复%'").fetchone()[0] == 2
+        observe.c.close()
+
+
+def test_heartbeat_change_does_not_resolve_offline_incident(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        observe.devices['ecs'].update(limits={'offline_checks': 2}, schedule={
+            'mode': 'scheduled', 'grace_before': 0, 'grace_after': 0,
+            'windows': [{'days': [1], 'start': '23:00', 'end': '23:50'}],
+        })
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        t = int(_ts_shanghai(2026, 12, 28, 23, 0))
+        with contextlib.closing(observe.db()) as c:
+            c.execute('insert into heartbeats values(?,?,?,?)', ('ecs', t-120, '127.0.0.1', '{}'))
+            for offset in (-120, -60, 60, 3001, 3061):
+                observe.evaluate(c, 'ecs', dict(ok=False, t=t+offset), cfg)
+                if offset >= -60:
+                    assert observe.state['ecs']['active'] == ['Tailscale 或子网转发异常（公网心跳正常）']
+            assert c.execute('select count(*) from queue').fetchone()[0] == 1
+            assert c.execute("select count(*) from events where msg like '恢复%'").fetchone()[0] == 0
+            observe.evaluate(c, 'ecs', dict(ok=True, t=t+3121, disk={}, raid=[], container=[]), cfg)
+            assert not observe.state['ecs']['active']
+            assert c.execute("select count(*) from queue where title like '恢复%'").fetchone()[0] == 1
         observe.c.close()
 
 

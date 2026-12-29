@@ -66,7 +66,7 @@ def default_schedule():
 
 
 def _to_int(val, lo, hi, msg):
-    if isinstance(val, bool):
+    if isinstance(val, bool) or not isinstance(val, (int, str)):
         raise ValueError(msg)
     try:
         num = int(val)
@@ -195,28 +195,43 @@ def evaluate_window(device_or_sched, ts=None):
     grace_after = timedelta(minutes=sched['grace_after'])
 
     grace_hit = None
+    spans = []
+    # Probe freshness may extend just beyond two days (2 * 86400 + 30).
+    offsets = (-3, -2, -1, 0, 1) if sched['window_action'] == 'probe' else (-2, -1, 0, 1)
     for w in sched['windows']:
         sh, sm = _parse_hm(w['start'])
         eh, em = _parse_hm(w['end'])
         desc = w['label'] or f"{w['start']}–{w['end']}"
         # A window ending late the next day can extend into a third date.
-        for offset in (-2, -1, 0, 1):
+        for offset in offsets:
             anchor = dt.date() + timedelta(days=offset)
             if anchor.isoweekday() not in w['days']:
                 continue
             w_start = datetime(anchor.year, anchor.month, anchor.day, sh, sm, tzinfo=tz)
             end_date = anchor if (eh, em) > (sh, sm) else anchor + timedelta(days=1)
             w_end = datetime(end_date.year, end_date.month, end_date.day, eh, em, tzinfo=tz)
-            if w_start <= dt < w_end:
+            if w_start <= dt and sched['window_action'] == 'probe':
+                spans.append((w_end, w_start))
+            if w_start <= dt < w_end and not result['in_window']:
                 result['window_start'] = w_start.timestamp()
                 result['active_off'] = True
                 result['in_window'] = True
                 result['in_grace'] = False
                 result['label'] = desc
-                return result
+                if sched['window_action'] == 'skip':
+                    return result
             if w_start - grace_before <= dt < w_end + grace_after and grace_hit is None:
                 grace_hit = desc
 
+    if result['in_window']:
+        # Adjacent and overlapping periods share one uninterrupted probe cadence.
+        start = dt
+        for end, begin in sorted(spans, reverse=True):
+            if end < start:
+                break
+            start = min(start, begin)
+        result['window_start'] = start.timestamp()
+        return result
     if grace_hit is not None:
         result['active_off'] = True
         result['in_grace'] = True
