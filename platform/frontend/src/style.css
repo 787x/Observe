@@ -25,4 +25,8 @@ body [hidden]{display:none!important}
 .platform .wide{grid-column:1/-1}
 .platform progress{width:100%;accent-color:var(--blue)}
 .platform pre{background:var(--th-bg);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+.method-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.policy-methods{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 12px}
+.reauth-form{display:grid;gap:12px;min-width:min(86vw,340px)}
+.dlg-actions{display:flex;gap:8px;justify-content:flex-end}
 @media(max-width:650px){.platform input,.login input,.platform select{font-size:16px;max-width:100%}#monitor header .tools{gap:5px}#monitor header .tools button{padding:7px 8px}}

@@ -28,6 +28,10 @@ server {
   limit_req zone=observe_login burst=6 nodelay;
   proxy_pass http://127.0.0.1:@PORT@;
  }
+ location ^~ /api/passkey/login/ {
+  limit_req zone=observe_login burst=10 nodelay;
+  proxy_pass http://127.0.0.1:@PORT@;
+ }
  location ^~ /api/hooks/github/ {
   client_max_body_size 2m;
   limit_req zone=observe_web burst=12 nodelay;
