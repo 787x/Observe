@@ -1,5 +1,6 @@
 <script setup>
 import {ref,computed,onMounted} from 'vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 const props=defineProps(['a','api'])
 const p=ref(1),data=ref(),draft=ref(),busy=ref(false),msg=ref(''),origin=location.origin
 const methodLabels={key:'API Key / Bearer',oauth:'OAuth 只读',hmac:'HMAC 签名'}
@@ -62,6 +63,19 @@ async function send(op,item){
  }catch(e){msg.value=e.message+' 请检查实例名、认证方式与授权配置。'}
  finally{busy.value=false}
 }
+function applyAiMcp(aiDraft){
+ if(!draft.value||!aiDraft)return
+ if(!draft.value.id && aiDraft.slug)draft.value.slug=aiDraft.slug
+ if(aiDraft.rpm!=null)draft.value.rpm=aiDraft.rpm
+ if(typeof aiDraft.enabled==='boolean')draft.value.enabled=aiDraft.enabled
+ if(Array.isArray(aiDraft.methods)&&aiDraft.methods.length)draft.value.methods=[...aiDraft.methods]
+ const nextGrants={}
+ for(const c of clients.value){
+  nextGrants[String(c.id)]=[...((aiDraft.grants&&aiDraft.grants[String(c.id)])||[])]
+ }
+ draft.value.grants=nextGrants
+ msg.value='AI MCP 实例草稿已填入表单，请核对工具权限后保存'
+}
 </script>
 <template>
 <article>
@@ -90,6 +104,7 @@ async function send(op,item){
 
 <article v-if="draft&&data" class="editor">
 <section><b>{{draft.id?'配置实例 · '+draft.slug:'新建 MCP 实例'}}</b><button @click="draft=null">关闭</button></section>
+<AiConfigAssist scene="mcp_instance" :context="{p}" apply-label="应用到实例表单" @apply="applyAiMcp"/>
 <form @submit.prevent="send('save',draft)">
  <label>实例名 <input required pattern="[a-z][a-z0-9\-]{0,23}" placeholder="如 ops-read" :disabled="!!draft.id" v-model="draft.slug"></label>
  <label>限流（次/分）<input type="number" required min="1" max="600" v-model.number="draft.rpm"></label>

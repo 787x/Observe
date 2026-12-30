@@ -29,6 +29,7 @@ const allDevices=()=>Object.values(A.devices),groups=()=>[...new Set(allDevices(
 function fleetBar(){
 return '<div class="row foot"><div class="tools"><select aria-label="设备分组" onchange="groupFilter=this.value;render()"><option value="">全部分组</option>'+groups().map(g=>'<option '+(groupFilter===g?'selected':'')+'>'+E(g)+'</option>').join('')+'</select><button onclick="manage()">设备管理</button></div><button class="primary" onclick="editDevice()">＋ 添加 SSH 设备</button></div>'}
 function openPanel(title,content){
+if(window._aiCleanups){window._aiCleanups.forEach(fn=>fn());window._aiCleanups=[]}
 let dlg=$('#fleet');dlg.innerHTML=row('<h2>'+title+'</h2>','<button onclick="closePanel()">关闭</button>')+'<hr>'+content+'<div id="notice" class="txt foot" role="status"></div>'
 if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
 function closePanel(){$('#fleet').close();loadData()}
@@ -88,7 +89,7 @@ let x=A.devices[k]||{name:'',group:groupFilter||'默认',host:'',user:'',port:22
 let s={...schedDefault(),...(x.schedule||{}),suppress:{...schedDefault().suppress,...(x.schedule?.suppress||{})}}
 let input=(key,title,val,extra='')=>'<label>'+title+'<input name="'+key+'" value="'+E(val)+'" '+extra+'></label>'
 let winsHtml=(s.windows?.length?s.windows:[]).map((w,i)=>renderWinRow(w,i)).join('')
-let schedHtml='<hr><h3>开关机与静默策略</h3><p>常开设备保持默认即可；非常开设备可按星期、多时段与宽限期设置计划关机，或设为按需开机。</p>'+
+let schedHtml='<hr><h3>开关机与静默策略</h3><p>常开设备保持默认即可；非常开设备可按星期、多时段与宽限期设置计划关机，或设为按需开机。</p><div id="aiSchedMount"></div>'+
  grid('<label>运行模式<select id="schedMode" onchange="syncSchedUI()"><option value="always_on" '+(s.mode==='always_on'?'selected':'')+'>7×24 常开</option><option value="scheduled" '+(s.mode==='scheduled'?'selected':'')+'>按星期与时段计划关机</option><option value="on_demand" '+(s.mode==='on_demand'?'selected':'')+'>按需开机（离线不告警）</option></select></label><label>时区（IANA）<input id="schedTz" list="tzlist" value="'+E(s.timezone||'Asia/Shanghai')+'" maxlength="64"></label>','')+
  '<datalist id="tzlist"><option value="Asia/Shanghai"><option value="UTC"><option value="Asia/Hong_Kong"><option value="Asia/Taipei"><option value="Asia/Singapore"><option value="Asia/Tokyo"><option value="Europe/London"><option value="America/New_York"><option value="America/Los_Angeles"></datalist>'+
  '<div id="schedPanel"><div id="schedWinBox"><div class="row foot"><b>关机时段（支持跨午夜，起止相同为全天关机）</b><button type="button" class="sm" onclick="addSchedWin()">＋ 添加时段</button></div><div id="schedWins">'+winsHtml+'</div>'+
@@ -96,8 +97,46 @@ let schedHtml='<hr><h3>开关机与静默策略</h3><p>常开设备保持默认�
  grid('<label>关机窗口内采集策略<select id="schedAction" onchange="syncSchedUI()"><option value="skip" '+(s.window_action==='skip'?'selected':'')+'>跳过 SSH 采集（推荐）</option><option value="probe" '+(s.window_action==='probe'?'selected':'')+'>窗口内降频探测（提前开机可感知）</option></select></label><label id="schedProbeBox">窗口探测间隔（秒）<input id="schedProbeInt" type="number" min="60" max="86400" value="'+E(s.probe_interval)+'"></label>','')+'</div>'+
  '<div class="foot"><b>静默范围与已触发告警处理</b></div><div class="checks">'+Object.entries(suppressLabels).map(([key,label])=>'<label class="chk"><input type="checkbox" class="s-sup" value="'+key+'" '+(s.suppress[key]?'checked':'')+'>'+label+'</label>').join('')+'</div>'+
  '<label class="chk foot"><input type="checkbox" id="schedClearActive" '+(s.clear_active_on_window?'checked':'')+'>进入关机窗口时自动静默已触发的离线告警（默认保留至设备下次正常开机恢复）</label></div>'
-openPanel(k?'编辑设备':'添加 SSH 设备','<form id="devForm">'+grid(input('name','设备名称',x.name,'required maxlength=48')+input('group','分组 · 可直接输入新名称',x.group,'required list=glist maxlength=48')+(k==='ecs'?'':input('host','SSH 地址',x.host,'required autocomplete=off')+input('user','SSH 用户',x.user,'required autocomplete=off')+input('port','端口',x.port,'type=number min=1 max=65535 required'))+input('interval','采集间隔（秒）',x.interval,'type=number required min=30 max=86400'))+'<datalist id=glist>'+groups().map(g=>'<option value="'+E(g)+'">').join('')+'</datalist><hr><h3>独立阈值</h3><p>留空继承系统设置。连续次数按本机采样间隔计算。</p>'+grid(Object.entries(rules).filter(([key])=>key!=='quota'||k==='ecs').map(([key,t])=>input(key,t,x.limits[key]??'','type=number step=any placeholder="'+(A.limits[key]??'继承')+'"')).join(''),'three')+schedHtml+'<p class="banner">'+(k?'更换 SSH 地址或账号后需重新测试并启用。':'保存后生成独立密钥。在目标 Linux 或 OpenWrt 上以所填账号运行接入脚本，再测试并核对指纹。无需提交密码。')+'</p><div class="tools foot"><button class="primary">保存设备</button><button type="button" onclick="manage()">返回列表</button></div></form>')
+openPanel(k?'编辑设备':'添加 SSH 设备','<form id="devForm">'+grid(input('name','设备名称',x.name,'required maxlength=48')+input('group','分组 · 可直接输入新名称',x.group,'required list=glist maxlength=48')+(k==='ecs'?'':input('host','SSH 地址',x.host,'required autocomplete=off')+input('user','SSH 用户',x.user,'required autocomplete=off')+input('port','端口',x.port,'type=number min=1 max=65535 required'))+input('interval','采集间隔（秒）',x.interval,'type=number required min=30 max=86400'))+'<datalist id=glist>'+groups().map(g=>'<option value="'+E(g)+'">').join('')+'</datalist><hr><h3>独立阈值</h3><p>留空继承系统设置。连续次数按本机采样间隔计算。</p><div id="aiLimitsMount"></div>'+grid(Object.entries(rules).filter(([key])=>key!=='quota'||k==='ecs').map(([key,t])=>input(key,t,x.limits[key]??'','type=number step=any placeholder="'+(A.limits[key]??'继承')+'"')).join(''),'three')+schedHtml+'<p class="banner">'+(k?'更换 SSH 地址或账号后需重新测试并启用。':'保存后生成独立密钥。在目标 Linux 或 OpenWrt 上以所填账号运行接入脚本，再测试并核对指纹。无需提交密码。')+'</p><div class="tools foot"><button class="primary">保存设备</button><button type="button" onclick="manage()">返回列表</button></div></form>')
 syncSchedUI()
+if(window._aiCleanups){window._aiCleanups.forEach(fn=>fn());window._aiCleanups=[]}
+if(typeof window.observeAiMount==='function'){
+ window._aiCleanups=[]
+ let limEl=$('#aiLimitsMount')
+ if(limEl)window._aiCleanups.push(window.observeAiMount(limEl,{
+  scene:'device_limits',
+  context:{device_id:k||'',device_name:x.name||k||'新设备'},
+  applyLabel:'填入独立阈值',
+  onApply:draft=>{
+   for(let key in rules){
+    let inp=$('#devForm input[name="'+key+'"]')
+    if(inp)inp.value=(draft&&draft[key]!=null)?String(draft[key]):''
+   }
+  }
+ }))
+ let schEl=$('#aiSchedMount')
+ if(schEl)window._aiCleanups.push(window.observeAiMount(schEl,{
+  scene:'device_schedule',
+  context:{device_id:k||'',device_name:x.name||k||'新设备',timezone:$('#schedTz')?.value||'Asia/Shanghai'},
+  applyLabel:'填入开关机策略',
+  onApply:draft=>{
+   if(!draft)return
+   if($('#schedMode'))$('#schedMode').value=draft.mode||'always_on'
+   if($('#schedTz'))$('#schedTz').value=draft.timezone||'Asia/Shanghai'
+   if($('#schedWins'))$('#schedWins').innerHTML=(draft.windows||[]).map((w,i)=>renderWinRow(w,i)).join('')
+   if($('#schedGraceBefore')&&draft.grace_before!=null)$('#schedGraceBefore').value=String(draft.grace_before)
+   if($('#schedGraceAfter')&&draft.grace_after!=null)$('#schedGraceAfter').value=String(draft.grace_after)
+   if($('#schedAction')&&draft.window_action)$('#schedAction').value=draft.window_action
+   if($('#schedProbeInt')&&draft.probe_interval!=null)$('#schedProbeInt').value=String(draft.probe_interval)
+   if($('#schedClearActive'))$('#schedClearActive').checked=Boolean(draft.clear_active_on_window)
+   if(draft.suppress){
+    document.querySelectorAll('.s-sup').forEach(cb=>{if(cb.value in draft.suppress)cb.checked=Boolean(draft.suppress[cb.value])})
+   }
+   syncSchedUI()
+  }
+ }))
+ $('#fleet')?.addEventListener('close',()=>{if(window._aiCleanups){window._aiCleanups.forEach(fn=>fn());window._aiCleanups=[]}},{once:true})
+}
 $('#devForm').onsubmit=async e=>{
  e.preventDefault()
  let data=Object.fromEntries(new FormData(e.target))

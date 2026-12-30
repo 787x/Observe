@@ -1,0 +1,322 @@
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { Sparkles, SlidersHorizontal, Trash2, RotateCw, ChevronDown, AlertTriangle, Check, Copy } from 'lucide-vue-next'
+import { aiRequest, fetchAiConfig, aiConfigCache, SCENE_META, REASONING_LABELS, type AiGenerateResult } from './aiApi'
+
+const props = withDefaults(defineProps<{
+  scene: string
+  context?: Record<string, any>
+  applyLabel?: string
+  standalone?: boolean
+  compact?: boolean
+}>(), {
+  context: () => ({}),
+  applyLabel: '应用到表单',
+  standalone: false,
+  compact: false,
+})
+
+const emit = defineEmits<{
+  (e: 'apply', draft: any, result: AiGenerateResult): void
+}>()
+
+const mode = ref<'manual' | 'ai'>(props.standalone ? 'ai' : 'manual')
+const prompt = ref('')
+const busy = ref(false)
+const err = ref('')
+const errReasoning = ref('')
+const result = ref<AiGenerateResult | null>(null)
+const history = ref<{ role: 'user' | 'assistant'; content: string }[]>([])
+const applied = ref(false)
+const copiedReasoning = ref(false)
+const lastPrompt = ref('')
+
+const meta = computed(() => SCENE_META[props.scene] || {
+  title: '配置',
+  placeholder: '请用自然语言描述您的配置需求…',
+  examples: [],
+})
+
+const ready = computed(() => !!aiConfigCache.value?.ready)
+const activeInfo = computed(() => {
+  const c = aiConfigCache.value
+  if (!c) return ''
+  const p = c.profiles[c.active_provider]
+  const pname = c.providers[c.active_provider]?.label || c.active_provider
+  if (!p || !p.model) return `${pname}（未选择模型）`
+  const proto = p.protocol === 'responses' ? 'Responses' : 'Chat'
+  return `${pname} · ${p.model} · ${proto}`
+})
+
+onMounted(() => {
+  fetchAiConfig().catch(() => {})
+})
+
+async function generate(overridePrompt?: string) {
+  const text = (overridePrompt !== undefined ? overridePrompt : prompt.value).trim()
+  if (!text || busy.value) return
+  busy.value = true
+  err.value = ''
+  errReasoning.value = ''
+  applied.value = false
+  lastPrompt.value = text
+  try {
+    const res = await aiRequest<AiGenerateResult>('generate', {
+      scene: props.scene,
+      prompt: text,
+      context: props.context || {},
+      history: history.value,
+    })
+    result.value = res
+    history.value = [
+      ...history.value.slice(-6),
+      { role: 'user', content: text },
+      { role: 'assistant', content: res.assistant_text || JSON.stringify(res.draft) },
+    ]
+  } catch (e: any) {
+    err.value = e?.message || '生成失败，请检查模型配置或网络状态'
+    errReasoning.value = e?.reasoning || ''
+  } finally {
+    busy.value = false
+  }
+}
+
+function regenerate() {
+  if (!lastPrompt.value || busy.value) return
+  // Drop the last assistant turn so regenerate retries from the same prior context
+  if (history.value.length >= 2 && history.value[history.value.length - 1].role === 'assistant') {
+    history.value = history.value.slice(0, -2)
+  }
+  generate(lastPrompt.value)
+}
+
+function clearContext() {
+  prompt.value = ''
+  lastPrompt.value = ''
+  history.value = []
+  result.value = null
+  err.value = ''
+  errReasoning.value = ''
+  applied.value = false
+}
+
+function useExample(ex: string) {
+  prompt.value = ex
+  if (ready.value) generate(ex)
+}
+
+function applyDraft() {
+  if (!result.value) return
+  emit('apply', JSON.parse(JSON.stringify(result.value.draft)), result.value)
+  applied.value = true
+  if (!props.standalone) mode.value = 'manual'
+}
+
+async function copyReasoning(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedReasoning.value = true
+    setTimeout(() => { copiedReasoning.value = false }, 1500)
+  } catch {}
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault()
+    generate()
+  }
+}
+
+const previewText = computed(() => {
+  if (!result.value) return ''
+  if (props.scene === 'deploy_env' && result.value.draft?.text) {
+    return result.value.draft.text
+  }
+  return JSON.stringify(result.value.draft, null, 2)
+})
+</script>
+
+<template>
+  <div class="ai-assist" :class="{ compact }">
+    <div v-if="!standalone" class="ai-mode-bar" role="radiogroup" aria-label="配置类型">
+      <button type="button" class="ai-mode-card" :class="{ active: mode === 'manual' }" @click="mode = 'manual'">
+        <SlidersHorizontal :size="15" />
+        <div>
+          <b>自定义配置</b>
+          <small>手动配置{{ meta.title }}的各项参数</small>
+        </div>
+      </button>
+      <button type="button" class="ai-mode-card" :class="{ active: mode === 'ai' }" @click="mode = 'ai'">
+        <Sparkles :size="15" />
+        <div>
+          <b>AI 智能配置</b>
+          <small>通过自然语言描述需求，AI 自动生成配置草稿</small>
+        </div>
+      </button>
+    </div>
+
+    <div v-if="mode === 'ai' || standalone" class="ai-panel">
+      <div class="ai-panel-head">
+        <span class="ai-badge"><Sparkles :size="13" /> AI 智能配置 · {{ meta.title }}</span>
+        <span class="ai-model-tag" v-if="ready">{{ activeInfo }}</span>
+        <a v-else href="#prefs" class="ai-setup-link">尚未配置模型，前往偏好设置配置 →</a>
+      </div>
+
+      <div class="ai-input-row">
+        <textarea
+          v-model="prompt"
+          rows="2"
+          :disabled="busy"
+          :placeholder="meta.placeholder"
+          @keydown="onKeydown"
+        />
+        <div class="ai-input-actions">
+          <button
+            type="button"
+            class="ai-btn-primary"
+            :disabled="busy || !prompt.trim() || !ready"
+            @click="generate()"
+          >
+            {{ busy ? '生成中…' : result ? '继续生成' : '立即生成' }}
+          </button>
+          <button
+            v-if="lastPrompt"
+            type="button"
+            class="ai-btn-ghost"
+            :disabled="busy || !ready"
+            title="按上一次需求重新生成"
+            @click="regenerate"
+          >
+            <RotateCw :size="13" /> 重新生成
+          </button>
+          <button
+            v-if="history.length || prompt || result"
+            type="button"
+            class="ai-btn-ghost"
+            :disabled="busy"
+            @click="clearContext"
+          >
+            <Trash2 :size="13" /> 清空上下文
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!result && meta.examples.length" class="ai-examples">
+        <small class="ai-ex-title">您可以问我：</small>
+        <div class="ai-chips">
+          <button
+            v-for="(ex, i) in meta.examples"
+            :key="i"
+            type="button"
+            class="ai-chip"
+            :disabled="busy"
+            @click="useExample(ex)"
+          >{{ ex }}</button>
+        </div>
+      </div>
+
+      <div v-if="err" class="ai-err" role="alert">
+        <AlertTriangle :size="14" /> <span>{{ err }}</span>
+      </div>
+
+      <details v-if="errReasoning" class="ai-reasoning">
+        <summary><ChevronDown :size="14" /> 查看本次失败前的模型推理过程</summary>
+        <pre>{{ errReasoning }}</pre>
+      </details>
+
+      <div v-if="result" class="ai-result">
+        <div class="ai-summary">
+          <b>{{ result.summary }}</b>
+          <small class="ai-meta-line">
+            {{ result.meta.model }} · {{ result.meta.protocol === 'responses' ? 'Responses API' : 'Chat Completions' }}
+            · 推理：{{ REASONING_LABELS[result.meta.reasoning_effort] || result.meta.reasoning_effort }}
+            · {{ (result.meta.ms / 1000).toFixed(1) }}s
+            <template v-if="result.usage?.total_tokens"> · {{ result.usage.total_tokens }} tokens</template>
+          </small>
+        </div>
+
+        <details v-if="result.reasoning" class="ai-reasoning">
+          <summary>
+            <span><ChevronDown :size="14" /> 展开模型推理过程（{{ result.reasoning.length }} 字）</span>
+            <button type="button" class="ai-mini-btn" @click.prevent.stop="copyReasoning(result.reasoning)">
+              <Copy :size="12" /> {{ copiedReasoning ? '已复制' : '复制' }}
+            </button>
+          </summary>
+          <pre>{{ result.reasoning }}</pre>
+        </details>
+        <div v-else class="ai-no-reasoning">
+          当前模型/推理等级未返回独立思考链（可在偏好设置中开启推理等级或切换支持思考的模型）。
+        </div>
+
+        <div v-if="result.warnings?.length" class="ai-warnings">
+          <div v-for="(w, i) in result.warnings" :key="i" class="ai-warn-item">
+            <AlertTriangle :size="14" /> <span>{{ w }}</span>
+          </div>
+        </div>
+
+        <slot name="preview" :draft="result.draft" :result="result">
+          <pre class="ai-preview-code">{{ previewText }}</pre>
+        </slot>
+
+        <div class="ai-result-footer">
+          <button type="button" class="ai-btn-primary" @click="applyDraft">
+            <Check :size="14" /> {{ applyLabel }}
+          </button>
+          <small v-if="applied" class="ai-applied-tip">已填充到下方表单，请核对后手动保存生效。</small>
+          <small v-else class="ai-safe-tip">仅生成草稿，不会自动保存或立即生效。</small>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.ai-assist{margin:10px 0 14px;display:flex;flex-direction:column;gap:10px;width:100%}
+.ai-mode-bar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ai-mode-card{display:flex;align-items:flex-start;gap:10px;text-align:left;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface2,var(--surface));color:var(--text);cursor:pointer;transition:border-color .15s,background .15s}
+.ai-mode-card:hover{border-color:var(--blue)}
+.ai-mode-card.active{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 9%,var(--surface))}
+.ai-mode-card b{display:block;font-size:13px;line-height:1.3}
+.ai-mode-card small{display:block;font-size:12px;opacity:.75;margin-top:2px;line-height:1.35}
+.ai-panel{border:1px solid color-mix(in srgb,var(--blue) 35%,var(--line));border-radius:12px;padding:12px 14px;background:var(--surface);display:flex;flex-direction:column;gap:10px}
+.ai-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ai-badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--blue)}
+.ai-model-tag{font-size:12px;opacity:.75}
+.ai-setup-link{font-size:12px;color:var(--blue);text-decoration:underline}
+.ai-input-row{display:flex;flex-direction:column;gap:8px}
+.ai-input-row textarea{width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--surface2,var(--surface));color:var(--text);font:inherit;font-size:13px;resize:vertical;min-height:54px}
+.ai-input-row textarea:focus{outline:none;border-color:var(--blue)}
+.ai-input-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-btn-primary{display:inline-flex;align-items:center;gap:5px;padding:7px 14px;border-radius:8px;border:1px solid var(--blue);background:var(--blue);color:#fff;font-size:13px;cursor:pointer}
+.ai-btn-primary:disabled{opacity:.5;cursor:not-allowed}
+.ai-btn-ghost{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:12px;cursor:pointer}
+.ai-btn-ghost:hover:not(:disabled){border-color:var(--blue)}
+.ai-examples{display:flex;flex-direction:column;gap:6px}
+.ai-ex-title{font-size:12px;opacity:.75}
+.ai-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ai-chip{text-align:left;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface2,var(--surface));color:var(--text);font-size:12px;cursor:pointer;line-height:1.35}
+.ai-chip:hover:not(:disabled){border-color:var(--blue);color:var(--blue)}
+.ai-err{display:flex;align-items:flex-start;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--red,#d64545) 45%,var(--line));background:color-mix(in srgb,var(--red,#d64545) 8%,var(--surface));color:var(--red,#d64545);font-size:12px}
+.ai-result{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+.ai-summary{display:flex;flex-direction:column;gap:3px}
+.ai-summary b{font-size:13px}
+.ai-meta-line{font-size:11px;opacity:.7}
+.ai-reasoning{border:1px solid var(--line);border-radius:8px;background:var(--surface2,var(--surface));padding:7px 10px}
+.ai-reasoning summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:12px;font-weight:500;list-style:none}
+.ai-reasoning summary::-webkit-details-marker{display:none}
+.ai-reasoning summary>span{display:inline-flex;align-items:center;gap:4px}
+.ai-reasoning pre{margin:8px 0 0;padding:8px 10px;border-radius:6px;background:var(--th-bg,rgba(127,127,127,.08));font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow-y:auto}
+.ai-mini-btn{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:11px;cursor:pointer}
+.ai-no-reasoning{font-size:11px;opacity:.65}
+.ai-warnings{display:flex;flex-direction:column;gap:6px}
+.ai-warn-item{display:flex;align-items:flex-start;gap:6px;padding:7px 10px;border-radius:8px;border:1px solid #d9822b66;background:#d9822b14;color:var(--text);font-size:12px}
+.ai-preview-code{margin:0;padding:10px 12px;border-radius:8px;background:var(--th-bg,rgba(127,127,127,.08));font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow-y:auto}
+.ai-result-footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ai-applied-tip{font-size:12px;color:var(--green,#18a058)}
+.ai-safe-tip{font-size:12px;opacity:.7}
+.compact .ai-mode-card{padding:8px 10px}
+.compact .ai-panel{padding:10px 12px}
+@media(max-width:640px){
+  .ai-mode-bar{grid-template-columns:1fr}
+}
+</style>

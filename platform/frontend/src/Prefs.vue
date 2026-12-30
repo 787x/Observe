@@ -1,6 +1,7 @@
 <script setup>
 import {ref,watch} from 'vue'
 import {Sun,Moon,Monitor,Download,Upload,RotateCcw,Settings,Shield} from 'lucide-vue-next'
+import AiSettings from './AiSettings.vue'
 
 const props=defineProps(['a','api','prefs'])
 const emit=defineEmits(['updated'])
@@ -212,6 +213,8 @@ async function onImportFile(e){
     </div>
    </div>
   </article>
+
+  <AiSettings />
 
   <article class="wide">
    <h3>配置备份与重置</h3>
