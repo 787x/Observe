@@ -9,4 +9,4 @@ with sqlite3.connect(Path(cfg_env.env.get('OBSERVE_DATA_DIR','/var/lib/observe')
  now=int(time.time())
  if not c.execute('select 1 from events where msg=? and t>?',(title,now-86400)).fetchone():
   c.execute('insert into events values(?,?,?)',(now,'ecs',title))
-  c.execute('insert into queue values(?,?,?)',(now,title,'请检查 observe-renew.service 日志、80 端口及证书到期时间。'))
+  c.execute('insert into queue(t,title,body) values(?,?,?)',(now,title,'请检查 observe-renew.service 日志、80 端口及证书到期时间。'))

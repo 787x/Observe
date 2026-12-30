@@ -1,6 +1,8 @@
 import contextlib
 import json
 import os
+import sqlite3
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -632,8 +634,8 @@ def test_silence_cancels_pending_alert_only_for_its_device(monkeypatch, tmp_path
         observe.tick([('ecs', dict(ok=False, t=now)), ('other', dict(ok=False, t=now-int(legacy)))])
         with contextlib.closing(observe.db()) as c:
             if legacy:
-                c.execute('delete from queued_alerts')
-            c.execute("insert into queue values(?, '证书续期', 'renew')", (now,))
+                observe.state['ecs'].pop('alert_mail')
+            c.execute("insert into queue(t,title,body) values(?, '证书续期', 'renew')", (now,))
             c.commit()
         sent = []
         monkeypatch.setattr(observe, 'send', lambda _, title, body: sent.append(title))
@@ -643,7 +645,7 @@ def test_silence_cancels_pending_alert_only_for_its_device(monkeypatch, tmp_path
         assert observe.state['other']['active'] == ['采集失败']
         assert sent == ['告警 · '+dev['name']+' · 采集失败', '证书续期']
         with contextlib.closing(observe.db()) as c:
-            assert c.execute('select count(*) from queued_alerts').fetchone()[0] == 0
+            assert c.execute('select count(*) from queue').fetchone()[0] == 0
         observe.c.close()
 
 
@@ -699,6 +701,7 @@ def test_silent_failure_retains_latest_dns_without_failed_sample(monkeypatch, tm
         observe.devices['ecs']['schedule'] = dict(mode='on_demand')
         t = int(observe.time.time())
         dns = [dict(domain='box.test', proto='https', cert_ok=True, cert_days=1, values=[])]
+        monkeypatch.setitem(observe.ddns.records, 'ecs', {'box.test': ['box', 'https', 443]})
         observe.tick([('ecs', dict(ok=False, t=t, dns=dns))])
         with contextlib.closing(observe.db()) as c:
             assert c.execute("select count(*) from samples where k='ecs'").fetchone()[0] == 0
@@ -708,6 +711,137 @@ def test_silent_failure_retains_latest_dns_without_failed_sample(monkeypatch, tm
         assert status['active'] == ['证书即将到期 box.test']
         observe.tick([('ecs', dict(ok=True, t=t+60, disk={}, raid=[], container=[]))])
         assert 'silent_dns' not in observe.state['ecs']
+        observe.c.close()
+
+
+def test_upgrade_and_restart_with_renewal_writer(tmp_path):
+    env = dict(os.environ, OBSERVE_DATA_DIR=str(tmp_path), OBSERVE_DDNS_RECORDS='{}', OBSERVE_LINKS='{}')
+    db_path = tmp_path / 'metrics.db'
+    key = '证书异常 old.test'
+    title = '告警 · 本机 · ' + key
+    with contextlib.closing(sqlite3.connect(db_path)) as c:
+        c.executescript("""
+            create table queue(t integer,title text,body text);
+            create table events(t integer,k text,msg text);
+            create table state(k text primary key,data text);
+        """)
+        c.execute("insert into events values (1,'ecs',?)", (title,))
+        c.execute("insert into queue values(1,?,'msg')", (title,))
+        c.execute("insert into state values ('ecs',?)", (json.dumps(dict(active=[key], counts={key: 1})),))
+        c.commit()
+    for _ in range(2):
+        subprocess.run([sys.executable, '-B', str(ROOT/'platform/backend/renew-alert.py')], env=env, check=True)
+        subprocess.run([sys.executable, '-B', '-c', 'import sys;sys.path.insert(0,sys.argv[1]);import observe',
+                        COLLECTOR_DIR], env=env, check=True)
+    with contextlib.closing(sqlite3.connect(db_path)) as c:
+        assert c.execute('select title from queue').fetchall() == [('Observe HTTPS 证书续签检查失败',)]
+        assert c.execute("select count(*) from events where msg like '停止监控%'").fetchone()[0] == 1
+        assert c.execute('pragma integrity_check').fetchone()[0] == 'ok'
+
+
+def test_queue_upgrade_vacuum_and_repeated_incidents(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        with contextlib.closing(sqlite3.connect('metrics.db')) as old:
+            old.executescript("""
+                create table queue(t integer,title text,body text);
+                create table queued_alerts(mail_id integer primary key,k text,alert text);
+                create trigger forget_queued_alert after delete on queue
+                begin delete from queued_alerts where mail_id=old.rowid; end;
+                insert into queue values(1,'sent','');
+                insert into queue values(2,'renew','body');
+                delete from queue where t=1;
+            """)
+        import observe
+
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        dev = observe.devices['ecs']
+        dev['limits'] = {'offline_checks': 1}
+        t = int(observe.time.time())
+        with contextlib.closing(observe.db()) as c:
+            assert c.execute('select mail_id,title,body from queue').fetchall() == [(2, 'renew', 'body')]
+            for i, ok in enumerate([False, True, False]):
+                observe.evaluate(c, 'ecs', dict(ok=ok, t=t+i, disk={}, raid=[], container=[]), cfg)
+            c.commit()
+            c.execute('vacuum')
+            observe._init_queue(c)
+            dev['schedule'] = dict(mode='on_demand', clear_active_on_window=True)
+            observe._apply_window_silence(c, 'ecs', sched_mod.evaluate_window(dev), t+3)
+            assert c.execute('select t from queue order by mail_id').fetchall() == [(2,), (t,), (t+1,)]
+            dev['schedule'] = sched_mod.default_schedule()
+            observe.evaluate(c, 'ecs', dict(ok=False, t=t+4), cfg)
+            c.execute('delete from queue')
+            c.execute("insert into queue(t,title,body) values(?, 'renew', '')", (t+5,))
+            dev['schedule'] = dict(mode='on_demand', clear_active_on_window=True)
+            observe._apply_window_silence(c, 'ecs', sched_mod.evaluate_window(dev), t+6)
+            assert c.execute('select title from queue').fetchall() == [('renew',)]
+        observe.c.close()
+
+
+def test_loss_does_not_confirm_latency_recovery(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        monkeypatch.setitem(observe.labels, 'l1', '主链路')
+        dev = observe.devices['ecs']
+        dev['limits'] = {'high_checks': 1}
+        with contextlib.closing(observe.db()) as c:
+            for i, measurement in enumerate(([4, 4, 500], [4, 0, 0], [4, 0, 0], [4, 4, 10])):
+                dev['schedule'] = dict(mode='on_demand' if i == 1 else 'always_on')
+                sample = dict(ok=True, t=100+i, disk={}, raid=[], container=[], links={'l1': measurement})
+                observe.evaluate(c, 'ecs', sample, observe.config())
+                assert ('主链路 延迟过高' in observe.state['ecs']['active']) == (i < 3)
+            assert c.execute("select t from events where msg like '恢复%延迟过高'").fetchall() == [(103,)]
+        observe.c.close()
+
+
+def test_daily_report_uses_silent_certificate_result(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        monkeypatch.setitem(observe.ddns.records, 'ecs', {'a.test': ['A', 'https', 443]})
+        observe.devices['ecs']['schedule'] = dict(mode='on_demand')
+        t = int(observe.time.time())
+        for ok, days in [(True, 90), (False, 1)]:
+            dns = [dict(domain='a.test', proto='https', cert_ok=True, cert_days=days)]
+            observe.tick([('ecs', dict(ok=ok, t=t-int(ok), disk={}, raid=[], container=[], dns=dns))])
+        with contextlib.closing(observe.db()) as c:
+            report = observe.report(c, observe.time.strftime('%Y-%m-%d'))
+            assert '最短剩余 1 天' in report
+            assert c.execute("select count(*) from samples where k='ecs'").fetchone()[0] == 1
+        observe.c.close()
+
+
+def test_domain_removal_closes_only_retired_checks(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe
+
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        observe.devices['ecs']['limits'] = {'offline_checks': 1}
+        dns = [dict(domain=domain, error='NXDOMAIN', web_err='连接失败', cert_ok=False)
+               for domain in ('old.test', 'keep.test', 'http.test')]
+        with contextlib.closing(observe.db()) as c:
+            observe.evaluate(c, 'ecs', dict(ok=True, t=100, dns=dns, disk={}, raid=[], container=[]), cfg)
+            monkeypatch.setitem(observe.ddns.records, 'ecs', {
+                'keep.test': ['keep', 'https', 443], 'http.test': ['http', 'http', 80]})
+            c.execute("insert into samples values(100,'ecs',?)", (json.dumps(dict(t=100, ok=True,
+                dns=[dict(item, proto='https') for item in dns])),))
+            observe._reconcile_checks(c, 101)
+            observe._reconcile_checks(c, 102)
+            assert [x['domain'] for x in observe._latest_sample(c, 'ecs')['dns']] == ['keep.test']
+            saved = json.loads(c.execute("select data from state where k='ecs'").fetchone()[0])
+            assert len(saved['active']) == 5
+            assert not any('old.test' in key for key in saved['active'] + list(saved['counts']))
+            assert '证书异常 http.test' not in saved['active']
+            assert '证书异常 keep.test' in saved['active']
+            assert c.execute("select count(*) from events where msg like '停止监控%'").fetchone()[0] == 4
+            assert c.execute("select count(*) from queue").fetchone()[0] == 5
+            assert not c.execute("select 1 from queue where title like '恢复%'").fetchone()
         observe.c.close()
 
 

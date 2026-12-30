@@ -38,6 +38,20 @@ if '--test-mail' in sys.argv:
  send(config(),'监控中心 · 测试邮件','SMTP 已连接');sys.exit()
 def db():
  return sqlite3.connect('metrics.db',timeout=10)
+def _init_queue(c):
+ # An explicit integer primary key survives VACUUM. Never reuse a sent
+ # message's ID while the corresponding incident may still be active.
+ c.execute('begin immediate')
+ cols=list(c.execute('pragma table_info(queue)'))
+ if cols and not any(col[1]=='mail_id' and col[5] for col in cols):
+  c.execute('alter table queue rename to queue_legacy')
+  c.execute('create table queue(mail_id integer primary key autoincrement,t integer,title text,body text)')
+  c.execute('insert into queue(mail_id,t,title,body) select rowid,t,title,body from queue_legacy order by rowid')
+  c.execute('drop table queue_legacy')
+  # Old implicit row IDs may already have shifted. Reconcile from events.
+  c.execute('drop table if exists queued_alerts')
+ elif not cols:
+  c.execute('create table queue(mail_id integer primary key autoincrement,t integer,title text,body text)')
 with db() as c:
  c.executescript("""CREATE TABLE IF NOT EXISTS traffic(day text,k text,rx integer,tx integer,first integer,primary key(day,k));
  CREATE TABLE IF NOT EXISTS reports(day text primary key);
@@ -45,12 +59,9 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS events(t integer,k text,msg text);
  CREATE INDEX IF NOT EXISTS bytime on events(t);
  CREATE TABLE IF NOT EXISTS state(k text primary key,data text);
- CREATE TABLE IF NOT EXISTS queue(t integer,title text,body text);
- CREATE TABLE IF NOT EXISTS queued_alerts(mail_id integer primary key,k text,alert text);
- CREATE TRIGGER IF NOT EXISTS forget_queued_alert AFTER DELETE ON queue
- BEGIN DELETE FROM queued_alerts WHERE mail_id=old.rowid; END;
  CREATE TABLE IF NOT EXISTS heartbeats(k text primary key,t integer,ip text,info text);
  CREATE TABLE IF NOT EXISTS mac_names(mac text primary key,name text,updated integer);""")
+ _init_queue(c)
 state={k:json.loads(v) for k,v in c.execute('select * from state')}
 from datetime import date,timedelta
 import re,ddns
@@ -102,15 +113,46 @@ def read(k,test=False):
  except Exception as e:d['error']=type(e).__name__;print(k,e,flush=True)
  return k,d
 OFFLINE_KEYS={'采集失败','Tailscale 或子网转发异常（公网心跳正常）','疑似断网、停电或路由器离线（公网心跳超时）'}
-def _silence_alert(c,k,key,ts):
- # Preserve the three-column queue shared with renew-alert.py. Older mail
- # can only be attributed safely when its event identifies a unique device.
- c.execute('delete from queue where rowid in (select mail_id from queued_alerts where k=? and alert=?)',(k,key))
- c.execute("""delete from queue where title like '告警 · %' and substr(title,-length(?))=?
-  and rowid not in (select mail_id from queued_alerts)
-  and (select case when count(distinct k)=1 then min(k) end from events
-       where events.t=queue.t and events.msg=queue.title)=?""",(' · '+key,' · '+key,k))
- c.execute('insert into events values(?,?,?)',(int(ts),k,'静默 · '+devices[k]['name']+' · '+key))
+def _close_without_recovery(c,k,key,ts,action='静默'):
+ pending=state[k].get('alert_mail',{})
+ if key in pending:
+  c.execute('delete from queue where mail_id=?',(pending.pop(key),))
+ else:
+  # Pre-upgrade incidents lack IDs. Only cancel an unambiguous match
+  # for the latest opening event, including when the device was renamed.
+  suffix=' · '+key
+  event=c.execute("""select t,msg from events where k=? and msg like '告警 · %'
+   and substr(msg,-length(?))=? order by t desc,rowid desc limit 1""",(k,suffix,suffix)).fetchone()
+  if event and c.execute('select count(*) from events where t=? and msg=?',event).fetchone()[0]==1:
+   c.execute('delete from queue where t=? and title=?',event)
+ c.execute('insert into events values(?,?,?)',(int(ts),k,action+' · '+devices[k]['name']+' · '+key))
+
+def _reconcile_checks(c,now_ts):
+ # Check configuration is loaded once at startup. Missing probe results
+ # are not a configuration change and must never clear a live alert.
+ for k,st in state.items():
+  if k not in devices:continue
+  records=ddns.records.get(k,{})
+  link_names={name for owner,name in cfg_env.LINKS.values() if owner==k}
+  changed=False
+  for key in set(st['counts'])|set(st['active']):
+   if key.startswith(('证书异常 ','证书即将到期 ')):
+    domain=key.split(' ',1)[1]
+    if domain in records and records[domain][1]=='https':continue
+   elif key.startswith(('DDNS ','Web 不可达 ')):
+    domain=key.removeprefix('DDNS ').removeprefix('Web 不可达 ').split(' ',1)[0]
+    if domain in records:continue
+   elif key.endswith((' 丢包',' 延迟过高')):
+    if key.rsplit(' ',1)[0] in link_names:continue
+   else:continue
+   st['counts'].pop(key,None)
+   if key in st['active']:
+    st['active'].remove(key)
+    _close_without_recovery(c,k,key,now_ts,'停止监控')
+   changed=True
+  if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
+
+with db() as c:_reconcile_checks(c,time.time())
 
 def _incident_key(st,reason,matches):
  # A changing diagnosis must not split a continuous failure. Keep the
@@ -142,7 +184,7 @@ def _apply_window_silence(c,k,win,now_ts):
   for key in list(st.get('active',[])):
    if _suppressed_key(key,win):
     st['active'].remove(key);st['counts'].pop(key,None);changed=True
-    _silence_alert(c,k,key,now_ts)
+    _close_without_recovery(c,k,key,now_ts)
  if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 def evaluate(c,k,d,cfg,win=None):
  opts=devices[k]['limits']
@@ -247,15 +289,17 @@ def evaluate(c,k,d,cfg,win=None):
    if _suppressed_key(key,win) and not recovered:
     if not win['clear_active_on_window']:continue
     st['active'].remove(key)
-    _silence_alert(c,k,key,d['t'])
+    _close_without_recovery(c,k,key,d['t'])
     continue
-   if key.startswith(('DDNS ','Web 不可达 ')) and not recovered:continue
+   if (key.startswith(('DDNS ','Web 不可达 ')) or key.endswith((' 丢包',' 延迟过高'))) and not recovered:continue
    st['active'].remove(key)
+   st.get('alert_mail',{}).pop(key,None)
   title=('恢复 · ' if active else '告警 · ')+devices[k]['name']+' · '+key
   c.execute('insert into events values(?,?,?)',(d['t'],k,title))
+  mail_id=None
   if cfg['smtp']['enabled']:
-   mail=c.execute('insert into queue values(?,?,?)',(d['t'],title,time.strftime('%F %T')+' 上海时间\n'+title))
-   if not active:c.execute('insert into queued_alerts values(?,?,?)',(mail.lastrowid,k,key))
+   mail_id=c.execute('insert into queue(t,title,body) values(?,?,?)',(d['t'],title,time.strftime('%F %T')+' 上海时间\n'+title)).lastrowid
+  if not active:st.setdefault('alert_mail',{})[key]=mail_id
  c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 labels={k:v[1] for k,v in cfg_env.LINKS.items()}
 def links(c,start,end):
@@ -266,6 +310,20 @@ def links(c,start,end):
   n=sum(x[1] for x in points);r=sum(x[2] for x in points)
   result[key]=dict(name=label,count=n,received=r,avg=round(sum(x[2]*x[3] for x in points)/r,1) if r else None,loss=round(100*(n-r)/n,2) if n else None,points=points[-60:])
  return result
+def _latest_sample(c,k):
+ row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
+ d=json.loads(row[0]) if row else dict(ok=False,t=0)
+ st=state.get(k,{})
+ failed=st.get('silent_failure')
+ if failed is not None and failed>=d['t']:
+  d=dict(ok=False,t=failed)
+  if st.get('silent_dns') is not None:d['dns']=st['silent_dns']
+ if 'dns' in d:
+  records=ddns.records.get(k,{})
+  d['dns']=[item for item in d['dns'] if item['domain'] in records
+            and item.get('proto',records[item['domain']][1])==records[item['domain']][1]]
+ return d
+
 def report(c,day):
  start=int(time.mktime(time.strptime(day,'%Y-%m-%d')));end=start+86400
  lines=['设备日报  '+day+'（北京时间）','按实采样本统计，缺测不计作在线。','']
@@ -280,8 +338,7 @@ def report(c,day):
   lines.append(x['name']+('  平均 %s ms  丢包 %s%%'%(x['avg'] if x['avg']!=None else '—',x['loss']) if x['count'] else '  无样本'))
  dns_all=[]
  for k in ddns.records:
-  r=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
-  if r:dns_all.extend(json.loads(r[0]).get('dns',[]))
+  dns_all.extend(_latest_sample(c,k).get('dns',[]))
  if dns_all:
   certs=[x for x in dns_all if x.get('proto')=='https']
   ok_c=sum(1 for x in certs if x.get('cert_ok'))
@@ -315,16 +372,16 @@ def tick(results):
   if cfg['daily'] and cfg['smtp']['enabled'] and now.tm_hour>=cfg['hour']:
    day=str(date.today()-timedelta(days=1))
    if c.execute('insert or ignore into reports values(?)',(day,)).rowcount:
-    c.execute('insert into queue values(?,?,?)',(int(time.time()),'设备日报 · '+day,report(c,day)))
+    c.execute('insert into queue(t,title,body) values(?,?,?)',(int(time.time()),'设备日报 · '+day,report(c,day)))
   c.execute('delete from samples where t<?',(time.time()-86400*cfg['days'],))
   c.execute('delete from events where t<?',(time.time()-90*86400,))
   c.commit()
   if cfg['smtp']['enabled']:
-   for row,title,body in c.execute('select rowid,title,body from queue order by rowid limit 5').fetchall():
+   for row,title,body in c.execute('select mail_id,title,body from queue order by mail_id limit 5').fetchall():
     try:send(cfg,title,body)
     except Exception as e:
      print('SMTP',type(e).__name__,flush=True);break
-    c.execute('delete from queue where rowid=?',(row,));c.commit()
+    c.execute('delete from queue where mail_id=?',(row,));c.commit()
 def loop():
  pending={};due={};last=0
  with cf.ThreadPoolExecutor(8) as pool:
@@ -358,13 +415,7 @@ def api():
   data={}
   for k,item in list(devices.items()):
    if item['archived']:continue
-   row=c.execute('select data from samples where k=? order by t desc limit 1',(k,)).fetchone()
-   d=json.loads(row[0]) if row else dict(ok=False,t=0)
-   st=state.get(k,{})
-   failed=st.get('silent_failure')
-   if failed is not None and failed>=d['t']:
-    d=dict(ok=False,t=failed)
-    if st.get('silent_dns') is not None:d['dns']=st['silent_dns']
+   d=_latest_sample(c,k)
    win=schedule.evaluate_window(item,now)
    # Only a sample from this window may use its longer freshness period.
    probing=win['in_window'] and win['window_action']=='probe' and d['t']>=win['window_start']
