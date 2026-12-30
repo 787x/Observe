@@ -23,7 +23,7 @@
 
 远端节点（如网关或路由器）可通过定时任务向平台 `POST /api/heartbeat` 上报 HTTPS 心跳。每个站点使用独立令牌，平台通过 `/etc/observe/credentials/pulse`（由 systemd `LoadCredential` 注入）校验令牌摘要与时间戳（允许偏差 120 秒）。
 
-当存在 `forward-pulse` 标记时，平台会将校验后的心跳转发至本机采集器回环地址，与 SSH 采集形成联合在线判定。
+当存在 `forward-pulse` 标记时，平台会将校验后的心跳转发至本机采集器回环地址，与 SSH 采集形成联合在线判定。若对应设备配置了计划关机或按需开机策略并启用 `suppress.heartbeat`，在静默窗口内会自动抑制心跳超时告警与首页心跳待办，详见[设备开关机与告警静默](power-schedule.md)。
 
 ## 验证与回退
 

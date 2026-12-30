@@ -1,5 +1,6 @@
 <script setup>
 import {computed,ref} from 'vue'
+import {hostState} from './hostState.js'
 const props=defineProps(['a','id','up'])
 const range=ref(0),dialog=ref(),selected=ref(''),index=ref(0)
 const fmt=t=>t?new Date(t*1000).toLocaleString('zh-CN',{hour12:false}):'—'
@@ -58,7 +59,7 @@ const bars=l=>l.history?.[1]||Array(60-l.points.length).fill(null).concat(l.poin
 <template>
 <div v-if="id===0" class="fleet">
 <div v-for="(h,k) in a.data" class="tile" role="button" tabindex="0" @keydown.enter="open(k)" @click="open(k)">
-<div class="row"><b>{{h.name}} ›</b><strong :class="'g'+(!h.enabled?0:up(h)?1:3)">{{!h.enabled?'暂停':up(h)?'● 在线':'离线'}}</strong></div>
+<div class="row"><b>{{h.name}} ›</b><strong :class="'g'+hostState(h,up).grade">{{hostState(h,up).text}}</strong></div>
 <small>{{h.group}} · {{h.kind}} · {{h.ip}}</small>
 <svg viewBox="0 0 500 100" preserveAspectRatio="none" class="mini"><path :d="path(h.hist,1,100)" /></svg>
 <div class="stats"><div v-for="[field,name,unit] in metrics"><div class="row"><small>{{name}}</small><b>{{num(h[field],unit)}}</b></div>

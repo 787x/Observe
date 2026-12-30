@@ -17,7 +17,7 @@ const METHOD_LABELS:Record<string,string>={passkey:'通行密钥',totp:'TOTP 验
 const pkSupported=canUsePasskey()
 const token=ref(sessionStorage.sid||''), a=ref<any>(),err=ref(''),pw=ref(''),code=ref(''),secret=ref(''),secretFile=ref(''),qr=ref<any>(),tab=ref(0),project=ref(0),name=ref(''),client=ref(''),allow=ref(false),edit=ref(false)
 const widgets=['设备状态','网络质量','存储空间','最近事件','无线终端','本月流量'],layout=ref<any[]>([]),defaults=()=>widgets.map((name,id)=>({id,name,wide:id===0||id===5,show:true}))
-const hosts=computed<any[]>(()=>Object.values(a.value?.data||{})),up=(d:any)=>d.enabled&&d.ok&&Date.now()/1000-d.t<Math.max(150,d.interval*2+30)
+const hosts=computed<any[]>(()=>Object.values(a.value?.data||{})),up=(d:any)=>d.enabled&&d.ok&&Date.now()/1000-d.t<Math.max(150,(d.effective_interval||d.interval)*2+30)
 const remember=ref(false),draft=ref<any>(),zone=ref('private'),hint=ref('')
 const busy=ref(false), stage=ref(false), wait=ref(0)
 const passkeyLogin=ref(false), loginMethods=ref<string[]>([]), loginMethod=ref(''), emailChallenge=ref('')
