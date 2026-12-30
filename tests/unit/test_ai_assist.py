@@ -123,6 +123,23 @@ if __name__ == '__main__':
             assert dm['total'] == 15 and dm['excluded'] == 12
             assert m_get.call_args[0][0] == 'https://api.deepseek.com/v1/models'
 
+        # Security: changing base_url in /api/ai/models must NOT forward the saved API key
+        with patch.object(ai_assist.requests, 'get') as m_leak:
+            r_leak = c.post('/api/ai/models', json=dict(
+                provider='deepseek',
+                base_url='https://attacker.example.com/v1',
+            ), headers=h)
+            assert r_leak.status_code == 400
+            m_leak.assert_not_called()
+
+        # OpenAI Responses API payload: default effort must NOT send reasoning (prevents 400 on non-reasoning models)
+        p_default = ai_assist.build_responses_payload('openai', 'gpt-4o', 'default', 'sys', [{'role': 'user', 'content': 'hi'}])
+        assert 'reasoning' not in p_default
+        p_med = ai_assist.build_responses_payload('openai', 'o4-mini', 'medium', 'sys', [{'role': 'user', 'content': 'hi'}])
+        assert p_med['reasoning'] == {'effort': 'medium', 'summary': 'auto'}
+        p_none = ai_assist.build_responses_payload('openai', 'gpt-5', 'none', 'sys', [{'role': 'user', 'content': 'hi'}])
+        assert p_none['reasoning'] == {'effort': 'none'}
+
         # 3. DeepSeek adapter: thinking + reasoning_effort mapping (medium->high) + strip reasoning_content from history
         captured = {}
 
@@ -204,11 +221,28 @@ if __name__ == '__main__':
             route_draft, route_warn = ai_assist.validate_scene_draft('api_route', {
                 'slug': 'home-health', 'source': 'devices', 'fields': ['online', 'cpu', 'bad_field'],
                 'clients': [1, 999], 'rpm': 30, 'active': False,
-                'options': {'aliases': {'online': 'ok'}, 'anonymous': True, 'ids': ['ecs']},
+                'options': {'aliases': {'online': 'cpu'}, 'anonymous': True, 'ids': ['ecs']},
             }, {'p': 1})
             assert route_draft['fields'] == ['online', 'cpu']
             assert route_draft['clients'] == [1]
+            # Alias colliding with another unaliased field name ('cpu') must be dropped
+            out_names = {route_draft['options']['aliases'].get(k, k) for k in route_draft['fields']}
+            assert len(out_names) == len(route_draft['fields'])
             assert any('匿名' in w for w in route_warn)
+
+            # Workflow event mode: sub must match hex string subscription id and pass flows.validate
+            r_sub = c.post('/api/events', json=dict(op='create', p=1, repo='org/demo', topics='release'), headers=h)
+            assert r_sub.status_code == 200
+            sub_id = r_sub.json['id']
+            wf_ev, _ = ai_assist.validate_scene_draft('workflow', {
+                'name': '发布通知',
+                'config': {
+                    'mode': 'event', 'sub': sub_id, 'topic': 'release',
+                    'steps': [{'kind': 'notify', 'text': 'released'}],
+                },
+            }, {'p': 1})
+            assert wf_ev['config']['mode'] == 'event'
+            assert wf_ev['config']['sub'] == sub_id
 
             mcp_draft, mcp_warn = ai_assist.validate_scene_draft('mcp_instance', {
                 'slug': 'ops-ro', 'rpm': 120, 'enabled': True, 'methods': ['key', 'oauth', 'invalid'],
@@ -218,10 +252,27 @@ if __name__ == '__main__':
             assert mcp_draft['grants'] == {'1': ['devices', 'run']}
             assert any('写入/执行' in w for w in mcp_warn)
 
+            raw_cols = [
+                {'name': 'id', 'type': 'number'},
+                {'name': 'created', 'type': 'number'},
+                {'name': '24h_avg', 'type': 'number'},
+                {'name': 'room', 'type': 'text'},
+                {'name': 'temp', 'type': 'number'},
+                {'name': 'temp', 'type': 'text'},
+            ] + [{'name': f'col_{i}', 'type': 'text'} for i in range(40)]
             tbl_draft, _ = ai_assist.validate_scene_draft('business_table', {
-                'name': 'sensors', 'cols': [{'name': 'room', 'type': 'text'}, {'name': 'temp', 'type': 'number'}, {'name': 'temp', 'type': 'text'}],
+                'name': 'sensors_v2', 'cols': raw_cols,
             }, {'p': 1})
-            assert len(tbl_draft['cols']) == 2
+            col_names = [col['name'] for col in tbl_draft['cols']]
+            assert 'id' not in col_names and 'created' not in col_names
+            assert 'c_24h_avg' in col_names
+            assert len(tbl_draft['cols']) == 32
+            # Verify generated table draft is accepted by actual /api/business create endpoint
+            r_tbl = c.post('/api/business', json=dict(
+                op='create', p=1, name=tbl_draft['name'],
+                fields={col['name']: col['type'] for col in tbl_draft['cols']},
+            ), headers=h)
+            assert r_tbl.status_code == 200
 
             bkt_draft, bkt_warn = ai_assist.validate_scene_draft('business_bucket', {
                 'primary': 'nas', 'mode': 'stage', 'replica': 'nas', 'quota': 512, 'stage': 64, 'days': 30, 'enabled': True,

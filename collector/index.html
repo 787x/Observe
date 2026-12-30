@@ -29,6 +29,7 @@ const allDevices=()=>Object.values(A.devices),groups=()=>[...new Set(allDevices(
 function fleetBar(){
 return '<div class="row foot"><div class="tools"><select aria-label="设备分组" onchange="groupFilter=this.value;render()"><option value="">全部分组</option>'+groups().map(g=>'<option '+(groupFilter===g?'selected':'')+'>'+E(g)+'</option>').join('')+'</select><button onclick="manage()">设备管理</button></div><button class="primary" onclick="editDevice()">＋ 添加 SSH 设备</button></div>'}
 function openPanel(title,content){
+if(window._aiCleanups){window._aiCleanups.forEach(fn=>fn());window._aiCleanups=[]}
 let dlg=$('#fleet');dlg.innerHTML=row('<h2>'+title+'</h2>','<button onclick="closePanel()">关闭</button>')+'<hr>'+content+'<div id="notice" class="txt foot" role="status"></div>'
 if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
 function closePanel(){$('#fleet').close();loadData()}

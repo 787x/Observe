@@ -344,6 +344,9 @@ def models_endpoint():
     temp_profile = dict(saved)
     if isinstance(x.get('api_key'), str) and x['api_key'].strip():
         temp_profile['api_key'] = x['api_key'].strip()
+    elif base_url != (saved.get('base_url') or '').strip().rstrip('/'):
+        # Never forward a previously saved API key to a different unverified base_url
+        temp_profile['api_key'] = ''
     if isinstance(x.get('auth_mode'), str) and x['auth_mode'].strip():
         temp_profile['auth_mode'] = x['auth_mode'].strip()
 
@@ -467,8 +470,6 @@ def build_responses_payload(provider, model, reasoning_effort, system_prompt, us
             if mapped != 'none':
                 reasoning_obj['summary'] = 'auto'
             payload['reasoning'] = reasoning_obj
-    elif provider == 'openai':
-        payload['reasoning'] = {'summary': 'auto'}
 
     return payload
 
@@ -627,7 +628,7 @@ def _scene_prompt_and_context(scene, ctx):
             '{\n'
             '  "mode": "manual" | "timer" | "event",\n'
             '  "minutes": 1..43200 (timer 模式),\n'
-            '  "sub": 订阅ID整数或"" (event 模式),\n'
+            '  "sub": "订阅ID字符串或空串" (event 模式),\n'
             '  "topic": "如 release / push" (event 模式),\n'
             '  "steps": [\n'
             '    // 支持的 kind:\n'
@@ -877,7 +878,7 @@ def validate_scene_draft(scene, raw_draft, ctx):
             sub_id = str(sub or '').strip()
             if sub_id not in valid_subs:
                 if valid_subs:
-                    sub = next(iter(valid_subs))
+                    sub = sorted(valid_subs)[0]
                 else:
                     mode = 'manual'
                     sub = ''
@@ -911,11 +912,21 @@ def validate_scene_draft(scene, raw_draft, ctx):
         active = bool(raw_draft.get('active', False))
 
         opts_in = raw_draft.get('options') if isinstance(raw_draft.get('options'), dict) else {}
+        raw_aliases = opts_in.get('aliases') if isinstance(opts_in.get('aliases'), dict) else {}
         aliases = {}
+        candidates = {}
         used_names = set()
         for k in fields:
-            al = (opts_in.get('aliases') or {}).get(k)
-            if isinstance(al, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,47}', al) and al not in used_names:
+            al = raw_aliases.get(k)
+            if isinstance(al, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,47}', al) and al != k:
+                candidates[k] = al
+            else:
+                used_names.add(k)
+        for k in fields:
+            al = candidates.get(k)
+            if not al:
+                continue
+            if al not in used_names:
                 aliases[k] = al
                 used_names.add(al)
             else:
@@ -972,11 +983,17 @@ def validate_scene_draft(scene, raw_draft, ctx):
         cols = []
         seen = set()
         for c in (raw_draft.get('cols') or []):
-            if not isinstance(c, dict):
+            if not isinstance(c, dict) or len(cols) >= 32:
                 continue
             cname = re.sub(r'[^a-z0-9_]', '_', str(c.get('name') or '').lower()).strip('_')[:40]
+            if not cname:
+                continue
+            if not cname[0].isalpha():
+                cname = ('c_' + cname)[:40]
+            if cname in ('id', 'created'):
+                continue
             ctype = c.get('type') if c.get('type') in ('text', 'number', 'bool') else 'text'
-            if cname and cname not in seen:
+            if cname not in seen:
                 seen.add(cname)
                 cols.append({'name': cname, 'type': ctype})
         if not cols:
