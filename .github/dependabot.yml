@@ -5,21 +5,37 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      collector-python:
+        patterns:
+          - "*"
 
   - package-ecosystem: pip
     directory: /platform/backend
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      backend-python:
+        patterns:
+          - "*"
 
   - package-ecosystem: npm
     directory: /platform/frontend
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      frontend-npm:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
