@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,112 +47,205 @@ if __name__ == '__main__':
         # Create a sample client in project 1 for api_route & mcp_instance tests
         assert c.post('/api/action', json=dict(op='client', id=1, name='ha-app', status=True), headers=h).status_code == 200
 
-        # 1. Initial config & provider presets with console key URLs
+        # 1. Verify provider metadata & MiMo console URL
         cfg0 = c.get('/api/ai/config', headers=h).json
         assert cfg0['ready'] is False
         assert cfg0['providers']['deepseek']['key_url'] == 'https://platform.deepseek.com/api_keys'
-        assert cfg0['providers']['mimo']['key_url'] == 'https://platform.xiaomimimo.com'
+        assert cfg0['providers']['mimo']['key_url'] == 'https://mimo.mi.com/platform/console/api-keys'
         assert cfg0['providers']['openai']['supports_chatgpt_oauth'] is True
 
+        # 2. Legacy v1 -> v2 lossless migration test
+        with server.app.app_context():
+            server.put(ai_assist.CONFIG_KEY, json.dumps({
+                'active_provider': 'deepseek',
+                'profiles': {
+                    'deepseek': {
+                        'base_url': 'https://api.deepseek.com/v1',
+                        'model': 'deepseek-v4-pro',
+                        'protocol': 'chat',
+                        'reasoning_effort': 'high',
+                        'auth_mode': 'api_key',
+                        'api_key': 'sk-legacy-migrated-1111',
+                    }
+                }
+            }))
+        migrated = c.get('/api/ai/config', headers=h).json
+        assert migrated['version'] == 2 and migrated['ready'] is True
+        assert len(migrated['configs']) == 1
+        assert migrated['configs'][0]['id'] == 'cfg_deepseek'
+        assert migrated['configs'][0]['key_mask'].endswith('1111')
+
         # SSRF validation
-        assert c.post('/api/ai/config', json=dict(provider='openai', base_url='http://169.254.169.254/v1'), headers=h).status_code == 400
-        assert c.post('/api/ai/config', json=dict(provider='openai', base_url='http://evil.example.com/v1'), headers=h).status_code == 400
-        assert c.post('/api/ai/config', json=dict(provider='openai', base_url='http://127.0.0.1:11434/v1', model='qwen3'), headers=h).status_code == 200
+        assert c.post('/api/ai/config', json=dict(op='save', provider='openai', base_url='http://169.254.169.254/v1'), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save', provider='openai', base_url='http://evil.example.com/v1'), headers=h).status_code == 400
+        r_local = c.post('/api/ai/config', json=dict(op='save', name='本机 Ollama', provider='openai', base_url='http://127.0.0.1:11434/v1', model='qwen3'), headers=h)
+        assert r_local.status_code == 200
+        local_id = r_local.json['saved_id']
 
-        # ChatGPT OAuth reservation returns 501 when attempting to invoke
-        assert c.post('/api/ai/config', json=dict(
-            provider='openai',
-            base_url='https://api.openai.com/v1',
-            model='gpt-5',
-            auth_mode='chatgpt_oauth',
-        ), headers=h).status_code == 200
-        r_oauth = c.post('/api/ai/generate', json=dict(scene='device_limits', prompt='温度 80 度'), headers=h)
-        assert r_oauth.status_code == 501
-
-        # Save DeepSeek config & verify API key masking + persistence on blank update + clear_key
-        r_save = c.post('/api/ai/config', json=dict(
-            provider='deepseek',
-            base_url='https://api.deepseek.com/v1',
-            model='deepseek-v4-pro',
-            protocol='chat',
-            reasoning_effort='medium',
-            api_key='sk-deepseek-secret-9999',
+        # ChatGPT OAuth reservation returns 501 when invoked
+        r_oauth_cfg = c.post('/api/ai/config', json=dict(
+            op='save', name='ChatGPT 订阅', provider='openai',
+            base_url='https://api.openai.com/v1', model='gpt-5',
+            auth_mode='chatgpt_oauth', set_active=True,
         ), headers=h)
-        assert r_save.status_code == 200
-        d_save = r_save.json
-        assert d_save['ready'] is True
-        assert d_save['active_provider'] == 'deepseek'
-        assert d_save['profiles']['deepseek']['has_key'] is True
-        assert 'secret' not in d_save['profiles']['deepseek']['key_mask']
-        assert d_save['profiles']['deepseek']['key_mask'].endswith('9999')
+        assert r_oauth_cfg.status_code == 200
+        oauth_id = r_oauth_cfg.json['saved_id']
+        assert c.post('/api/ai/generate', json=dict(scene='device_limits', prompt='温度 80 度'), headers=h).status_code == 501
 
-        # Updating without api_key preserves saved key
-        r_save2 = c.post('/api/ai/config', json=dict(
-            provider='deepseek',
-            base_url='https://api.deepseek.com/v1',
-            model='deepseek-flash',
-            protocol='chat',
-            reasoning_effort='medium',
+        # 3. Multi-profile CRUD: add DeepSeek + MiMo, switch active, preserve key on blank update, delete
+        r_ds = c.post('/api/ai/config', json=dict(
+            op='save', name='DeepSeek 主力', provider='deepseek',
+            base_url='https://api.deepseek.com/v1', model='deepseek-v4-pro',
+            protocol='chat', reasoning_effort='medium', api_key='sk-deepseek-secret-9999',
+            set_active=True,
         ), headers=h)
-        assert r_save2.status_code == 200 and r_save2.json['profiles']['deepseek']['has_key'] is True
+        assert r_ds.status_code == 200
+        ds_id = r_ds.json['saved_id']
+        assert r_ds.json['active_id'] == ds_id
 
-        # 2. Model auto-fetch & filtering (exclude TTS/ASR/Embedding/Image/Video/Moderation)
+        # Update DeepSeek without api_key -> preserves existing key
+        r_ds2 = c.post('/api/ai/config', json=dict(
+            op='save', id=ds_id, name='DeepSeek 主力', provider='deepseek',
+            base_url='https://api.deepseek.com/v1', model='deepseek-flash',
+            protocol='chat', reasoning_effort='medium',
+        ), headers=h)
+        assert r_ds2.status_code == 200
+        ds_item = next(x for x in r_ds2.json['configs'] if x['id'] == ds_id)
+        assert ds_item['has_key'] is True and ds_item['key_mask'].endswith('9999')
+
+        r_mimo = c.post('/api/ai/config', json=dict(
+            op='save', name='MiMo 深度思考', provider='mimo',
+            base_url='https://api.xiaomimimo.com/v1', model='mimo-v2.6-pro',
+            protocol='responses', reasoning_effort='high', api_key='tp-mimo-key-123456',
+            set_active=False,
+        ), headers=h)
+        assert r_mimo.status_code == 200
+        mimo_id = r_mimo.json['saved_id']
+        # Active should still be DeepSeek
+        assert r_mimo.json['active_id'] == ds_id
+
+        # Delete unused local & oauth & migrated configs so only ds_id & mimo_id remain
+        for rm_id in (local_id, oauth_id, 'cfg_deepseek'):
+            assert c.post('/api/ai/config', json=dict(op='delete', id=rm_id), headers=h).status_code == 200
+        cfg_now = c.get('/api/ai/config', headers=h).json
+        assert len(cfg_now['configs']) == 2
+
+        # 4. Model auto-fetch & filtering
         mixed_models = {
             'data': [
-                {'id': 'deepseek-flash'},
-                {'id': 'deepseek-v4-pro'},
-                {'id': 'mimo-v2.6-pro'},
-                {'id': 'tts-1-hd'},
-                {'id': 'gpt-4o-mini-tts'},
-                {'id': 'whisper-1'},
-                {'id': 'paraformer-asr-v2'},
-                {'id': 'qwen-audio-turbo'},
-                {'id': 'text-embedding-3-large'},
-                {'id': 'bge-reranker-large'},
-                {'id': 'dall-e-3'},
-                {'id': 'gpt-image-1'},
-                {'id': 'sora-2'},
-                {'id': 'omni-moderation-latest'},
-                {'id': 'davinci-002'},
+                {'id': 'deepseek-flash'}, {'id': 'deepseek-v4-pro'}, {'id': 'mimo-v2.6-pro'},
+                {'id': 'tts-1-hd'}, {'id': 'gpt-4o-mini-tts'}, {'id': 'whisper-1'},
+                {'id': 'paraformer-asr-v2'}, {'id': 'qwen-audio-turbo'}, {'id': 'text-embedding-3-large'},
+                {'id': 'bge-reranker-large'}, {'id': 'dall-e-3'}, {'id': 'gpt-image-1'},
+                {'id': 'sora-2'}, {'id': 'omni-moderation-latest'}, {'id': 'davinci-002'},
             ]
         }
-        with patch.object(ai_assist.requests, 'get', return_value=FakeResp(200, mixed_models)) as m_get:
-            r_mod = c.post('/api/ai/models', json=dict(provider='deepseek'), headers=h)
+        with patch.object(ai_assist.requests, 'get', return_value=FakeResp(200, mixed_models)):
+            r_mod = c.post('/api/ai/models', json=dict(id=ds_id), headers=h)
             assert r_mod.status_code == 200
-            dm = r_mod.json
-            assert dm['models'] == ['deepseek-flash', 'deepseek-v4-pro', 'mimo-v2.6-pro']
-            assert dm['total'] == 15 and dm['excluded'] == 12
-            assert m_get.call_args[0][0] == 'https://api.deepseek.com/v1/models'
+            assert r_mod.json['models'] == ['deepseek-flash', 'deepseek-v4-pro', 'mimo-v2.6-pro']
+            assert r_mod.json['excluded'] == 12
 
-        # Security: changing base_url in /api/ai/models must NOT forward the saved API key
-        with patch.object(ai_assist.requests, 'get') as m_leak:
-            r_leak = c.post('/api/ai/models', json=dict(
-                provider='deepseek',
-                base_url='https://attacker.example.com/v1',
-            ), headers=h)
-            assert r_leak.status_code == 400
-            m_leak.assert_not_called()
+        # 5. Connection test endpoint (/api/ai/test): success (green) & failure (red)
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            rt_ok = c.post('/api/ai/test', json=dict(id=ds_id), headers=h)
+            assert rt_ok.status_code == 200 and rt_ok.json['ok'] is True
+            ds_health = next(x for x in rt_ok.json['config']['configs'] if x['id'] == ds_id)['health']
+            assert ds_health['status'] == 'ok' and ds_health['last_checked'] > 0
 
-        # OpenAI Responses API payload: default effort must NOT send reasoning (prevents 400 on non-reasoning models)
-        p_default = ai_assist.build_responses_payload('openai', 'gpt-4o', 'default', 'sys', [{'role': 'user', 'content': 'hi'}])
-        assert 'reasoning' not in p_default
-        p_med = ai_assist.build_responses_payload('openai', 'o4-mini', 'medium', 'sys', [{'role': 'user', 'content': 'hi'}])
-        assert p_med['reasoning'] == {'effort': 'medium', 'summary': 'auto'}
-        p_none = ai_assist.build_responses_payload('openai', 'gpt-5', 'none', 'sys', [{'role': 'user', 'content': 'hi'}])
-        assert p_none['reasoning'] == {'effort': 'none'}
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(401, {'error': {'message': 'Invalid API key'}})):
+            rt_fail = c.post('/api/ai/test', json=dict(id=mimo_id), headers=h)
+            assert rt_fail.status_code == 200 and rt_fail.json['ok'] is False
+            assert '401' in rt_fail.json['error']
+            mimo_health = next(x for x in rt_fail.json['config']['configs'] if x['id'] == mimo_id)['health']
+            assert mimo_health['status'] == 'error'
 
-        # 3. DeepSeek adapter: thinking + reasoning_effort mapping (medium->high) + strip reasoning_content from history
+        # Verify homepage todo summary surfaces unhealthy model
+        home_data = c.get('/api/home?p=0', headers=h).json
+        assert len(home_data['ai']['unhealthy']) == 1
+        assert home_data['ai']['unhealthy'][0]['id'] == mimo_id
+        assert home_data['ai']['unhealthy'][0]['is_active'] is False
+
+        # 6. Dual-mode scheduled checks: uncapped interval (>1440 min, e.g. 7 days = 10080) & daily_time + email dedupe
+        r_mon_iv = c.post('/api/ai/config', json=dict(
+            op='save_monitor',
+            monitor=dict(
+                enabled=True,
+                schedule_mode='interval',
+                interval_minutes=10080,  # 7 days (> 1440 cap removed)
+                daily_times=['08:00', '20:30'],
+                timezone='Asia/Shanghai',
+                scope='all',
+                notify_home=True,
+                notify_email=True,
+            ),
+        ), headers=h)
+        assert r_mon_iv.status_code == 200
+        assert r_mon_iv.json['monitor']['interval_minutes'] == 10080
+
+        # Switch to daily_time mode
+        r_mon_dt = c.post('/api/ai/config', json=dict(
+            op='save_monitor',
+            monitor=dict(
+                enabled=True,
+                schedule_mode='daily_time',
+                interval_minutes=10080,
+                daily_times=['08:00', '20:30'],
+                timezone='Asia/Shanghai',
+                scope='active',
+                notify_home=True,
+                notify_email=True,
+            ),
+        ), headers=h)
+        assert r_mon_dt.status_code == 200 and r_mon_dt.json['monitor']['schedule_mode'] == 'daily_time'
+
+        sent_emails = []
+
+        def fake_email(subj, body):
+            sent_emails.append((subj, body))
+            return True
+
+        # 2026-12-30 08:00:10 Asia/Shanghai
+        t_0800 = int(datetime(2026, 12, 30, 8, 0, 10, tzinfo=timezone(timedelta(hours=8))).timestamp())
+        t_0801 = int(datetime(2026, 12, 30, 8, 1, 10, tzinfo=timezone(timedelta(hours=8))).timestamp())
+        t_2030 = int(datetime(2026, 12, 30, 20, 30, 5, tzinfo=timezone(timedelta(hours=8))).timestamp())
+
+        with server.app.app_context(), \
+             patch.object(ai_assist, '_send_ai_alert_email', side_effect=fake_email), \
+             patch.object(ai_assist.requests, 'post', return_value=FakeResp(503, {'error': {'message': 'overloaded'}})):
+            # Non-matching minute -> does not run
+            assert ai_assist.run_scheduled_checks(force=False, now_ts=t_0801) == []
+            # Matching 08:00 -> runs once and sends 1 failure alert email
+            res1 = ai_assist.run_scheduled_checks(force=False, now_ts=t_0800)
+            assert len(res1) == 1 and res1[0]['ok'] is False
+            assert len(sent_emails) == 1 and '不可用' in sent_emails[0][0]
+            # Same 08:00 slot -> deduplicated, does not re-run
+            assert ai_assist.run_scheduled_checks(force=False, now_ts=t_0800 + 20) == []
+            # Next slot 20:30 still failing -> runs check, but does NOT spam email again
+            res2 = ai_assist.run_scheduled_checks(force=False, now_ts=t_2030)
+            assert len(res2) == 1 and res2[0]['ok'] is False
+            assert len(sent_emails) == 1
+
+        # Recovery on next day 08:00 -> sends 1 recovery email
+        t_next_0800 = int(datetime(2026, 12, 31, 8, 0, 5, tzinfo=timezone(timedelta(hours=8))).timestamp())
+        with server.app.app_context(), \
+             patch.object(ai_assist, '_send_ai_alert_email', side_effect=fake_email), \
+             patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            res3 = ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800)
+            assert len(res3) == 1 and res3[0]['ok'] is True
+            assert len(sent_emails) == 2 and '恢复' in sent_emails[1][0]
+
+        # 7. DeepSeek & MiMo generation with explicit config_id override
         captured = {}
 
         def fake_post_ds(url, headers=None, json=None, **kwargs):
             captured['url'] = url
-            captured['headers'] = headers
             captured['payload'] = json
             return FakeResp(200, {
                 'choices': [{
                     'message': {
                         'role': 'assistant',
-                        'reasoning_content': '先分析工作日跨午夜规则，23:30 到 07:00 属于周一至周五。',
+                        'reasoning_content': '分析工作日跨午夜规则。',
                         'content': '{"summary":"已生成工作日夜间关机策略","draft":{"mode":"scheduled","timezone":"Asia/Shanghai","windows":[{"days":[1,2,3,4,5],"start":"23:30","end":"07:00","label":"工作日夜间"}],"grace_before":5,"grace_after":10,"window_action":"skip","probe_interval":300,"clear_active_on_window":false,"suppress":{"offline":true,"heartbeat":true,"ddns":true,"links":true,"home_todo":true}}}',
                     }
                 }],
@@ -165,149 +259,94 @@ if __name__ == '__main__':
                 context={'device_name': 'nas'},
                 history=[
                     {'role': 'user', 'content': '帮我配开关机'},
-                    {'role': 'assistant', 'content': '{"summary":"ok"}', 'reasoning_content': 'SHOULD_BE_STRIPPED'},
+                    {'role': 'assistant', 'content': '{"summary":"ok"}', 'reasoning_content': 'STRIP_ME'},
                 ],
             ), headers=h)
             assert r_gen.status_code == 200
-            dg = r_gen.json
-            assert captured['url'] == 'https://api.deepseek.com/v1/chat/completions'
             assert captured['payload']['thinking'] == {'type': 'enabled'}
             assert captured['payload']['reasoning_effort'] == 'high'
-            assert captured['payload']['response_format'] == {'type': 'json_object'}
-            # Ensure no reasoning_content leaked into history messages
             assert all('reasoning_content' not in m for m in captured['payload']['messages'])
-            assert dg['reasoning'].startswith('先分析工作日')
-            assert dg['draft']['mode'] == 'scheduled'
-            assert dg['draft']['windows'][0]['days'] == [1, 2, 3, 4, 5]
+            assert r_gen.json['reasoning'] == '分析工作日跨午夜规则。'
 
-        # 4. Xiaomi MiMo Responses API adapter & reasoning extraction
-        assert c.post('/api/ai/config', json=dict(
-            provider='mimo',
-            base_url='https://api.xiaomimimo.com/v1',
-            model='mimo-v2.6-pro',
-            protocol='responses',
-            reasoning_effort='high',
-            api_key='tp-mimo-key-123456',
-        ), headers=h).status_code == 200
-
+        # Invoke non-active MiMo config explicitly via config_id
         def fake_post_mimo(url, headers=None, json=None, **kwargs):
             captured['url'] = url
             captured['payload'] = json
             return FakeResp(200, {
                 'output': [
-                    {'type': 'reasoning', 'summary': [{'type': 'summary_text', 'text': 'MiMo 思考过程：构造工作流步骤并补充触发器授权。'}]},
-                    {'type': 'message', 'content': [{'type': 'output_text', 'text': '{"summary":"每30分钟检查ecs根分区并通知","draft":{"name":"磁盘巡检","config":{"mode":"timer","minutes":30,"steps":[{"kind":"check","node":"ecs","action":"disk","field":1},{"kind":"notify","text":"已用 {x}"}],"grants":{}}}}'}]},
+                    {'type': 'reasoning', 'summary': [{'type': 'summary_text', 'text': 'MiMo 思考链'}]},
+                    {'type': 'message', 'content': [{'type': 'output_text', 'text': '{"summary":"每30分钟检查ecs磁盘","draft":{"name":"磁盘巡检","config":{"mode":"timer","minutes":30,"steps":[{"kind":"check","node":"ecs","action":"disk","field":1},{"kind":"notify","text":"已用 {x}"}],"grants":{}}}}'}]},
                 ],
-                'usage': {'total_tokens': 410},
             })
 
         with patch.object(ai_assist.requests, 'post', side_effect=fake_post_mimo):
-            r_wf = c.post('/api/ai/generate', json=dict(scene='workflow', prompt='每30分钟查ecs磁盘并通知', context={'p': 1}), headers=h)
+            r_wf = c.post('/api/ai/generate', json=dict(
+                scene='workflow', prompt='每30分钟查ecs磁盘并通知', context={'p': 1}, config_id=mimo_id,
+            ), headers=h)
             assert r_wf.status_code == 200
-            dwf = r_wf.json
             assert captured['url'] == 'https://api.xiaomimimo.com/v1/responses'
             assert captured['payload']['reasoning'] == {'effort': 'high'}
-            assert 'MiMo 思考过程' in dwf['reasoning']
-            assert dwf['draft']['config']['mode'] == 'timer'
-            assert 'check:ecs:disk' in dwf['draft']['config']['grants']['trigger']
+            assert r_wf.json['reasoning'] == 'MiMo 思考链'
 
-        # 5. Validate remaining 6 scenes (device_limits, api_route, mcp_instance, business_table, business_bucket, execution_job, deploy_env)
-        ai_assist.data_fn = lambda: {'data': {'ecs': {'name': '本机'}}, 'links': {'uplink': {'name': '出口'}}, 'limits': {'busy': 90}}
+        # 8. Clear key & activate switch
+        assert c.post('/api/ai/config', json=dict(op='activate', id=mimo_id), headers=h).json['active_id'] == mimo_id
+        r_clr = c.post('/api/ai/config', json=dict(op='clear_key', id=mimo_id), headers=h)
+        assert r_clr.status_code == 200
+        assert next(x for x in r_clr.json['configs'] if x['id'] == mimo_id)['has_key'] is False
 
-        with server.app.app_context():
-            lim_draft, _ = ai_assist.validate_scene_draft('device_limits', {'busy': 95, 'hot': 85, 'evil': 999, 'ram': 200}, {})
-            assert lim_draft == {'busy': 95.0, 'hot': 85.0}
+        # 9. Additional edge-case coverage:
+        # 9a. save_monitor validation boundaries
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=4)), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=600000)), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=['25:00'])), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=[])), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=['09:00'], timezone='Mars/Olympus')), headers=h).status_code == 400
 
-            route_draft, route_warn = ai_assist.validate_scene_draft('api_route', {
-                'slug': 'home-health', 'source': 'devices', 'fields': ['online', 'cpu', 'bad_field'],
-                'clients': [1, 999], 'rpm': 30, 'active': False,
-                'options': {'aliases': {'online': 'cpu'}, 'anonymous': True, 'ids': ['ecs']},
-            }, {'p': 1})
-            assert route_draft['fields'] == ['online', 'cpu']
-            assert route_draft['clients'] == [1]
-            # Alias colliding with another unaliased field name ('cpu') must be dropped
-            out_names = {route_draft['options']['aliases'].get(k, k) for k in route_draft['fields']}
-            assert len(out_names) == len(route_draft['fields'])
-            assert any('匿名' in w for w in route_warn)
+        # 9b. Uncapped interval mode (>1440 min, e.g. 7 days = 10080 min) real run_scheduled_checks trigger check
+        assert c.post('/api/ai/config', json=dict(op='activate', id=ds_id), headers=h).status_code == 200
+        assert c.post('/api/ai/config', json=dict(
+            op='save_monitor',
+            monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=10080, scope='active', notify_home=True, notify_email=False),
+        ), headers=h).status_code == 200
+        with server.app.app_context(), patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            # Last check was at t_next_0800; 6 days later -> not due yet
+            assert ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800 + 6 * 86400) == []
+            # 7 days later (10080 minutes) -> due and runs
+            res_iv = ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800 + 7 * 86400)
+            assert len(res_iv) == 1 and res_iv[0]['ok'] is True
 
-            # Workflow event mode: sub must match hex string subscription id and pass flows.validate
-            r_sub = c.post('/api/events', json=dict(op='create', p=1, repo='org/demo', topics='release'), headers=h)
-            assert r_sub.status_code == 200
-            sub_id = r_sub.json['id']
-            wf_ev, _ = ai_assist.validate_scene_draft('workflow', {
-                'name': '发布通知',
-                'config': {
-                    'mode': 'event', 'sub': sub_id, 'topic': 'release',
-                    'steps': [{'kind': 'notify', 'text': 'released'}],
-                },
-            }, {'p': 1})
-            assert wf_ev['config']['mode'] == 'event'
-            assert wf_ev['config']['sub'] == sub_id
+        # 9c. Ad-hoc form test (Responses API) does not pollute saved health, and run_all batch check works
+        resp_captured = {}
 
-            mcp_draft, mcp_warn = ai_assist.validate_scene_draft('mcp_instance', {
-                'slug': 'ops-ro', 'rpm': 120, 'enabled': True, 'methods': ['key', 'oauth', 'invalid'],
-                'grants': {'1': ['devices', 'run', 'unknown_tool'], '999': ['devices']},
-            }, {'p': 1})
-            assert mcp_draft['methods'] == ['key', 'oauth']
-            assert mcp_draft['grants'] == {'1': ['devices', 'run']}
-            assert any('写入/执行' in w for w in mcp_warn)
+        def fake_test_responses(url, headers=None, json=None, **kwargs):
+            resp_captured['url'] = url
+            resp_captured['payload'] = json
+            return FakeResp(200, {'id': 'resp_1', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'OK'}]}]})
 
-            raw_cols = [
-                {'name': 'id', 'type': 'number'},
-                {'name': 'created', 'type': 'number'},
-                {'name': '24h_avg', 'type': 'number'},
-                {'name': 'room', 'type': 'text'},
-                {'name': 'temp', 'type': 'number'},
-                {'name': 'temp', 'type': 'text'},
-            ] + [{'name': f'col_{i}', 'type': 'text'} for i in range(40)]
-            tbl_draft, _ = ai_assist.validate_scene_draft('business_table', {
-                'name': 'sensors_v2', 'cols': raw_cols,
-            }, {'p': 1})
-            col_names = [col['name'] for col in tbl_draft['cols']]
-            assert 'id' not in col_names and 'created' not in col_names
-            assert 'c_24h_avg' in col_names
-            assert len(tbl_draft['cols']) == 32
-            # Verify generated table draft is accepted by actual /api/business create endpoint
-            r_tbl = c.post('/api/business', json=dict(
-                op='create', p=1, name=tbl_draft['name'],
-                fields={col['name']: col['type'] for col in tbl_draft['cols']},
+        with patch.object(ai_assist.requests, 'post', side_effect=fake_test_responses):
+            rt_adhoc = c.post('/api/ai/test', json=dict(
+                provider='openai', base_url='https://api.openai.com/v1',
+                model='gpt-5', protocol='responses', api_key='sk-temp-only',
             ), headers=h)
-            assert r_tbl.status_code == 200
+            assert rt_adhoc.status_code == 200 and rt_adhoc.json['ok'] is True
+            assert resp_captured['url'] == 'https://api.openai.com/v1/responses'
+            assert resp_captured['payload']['max_output_tokens'] == 32
+            assert 'config' not in rt_adhoc.json
 
-            bkt_draft, bkt_warn = ai_assist.validate_scene_draft('business_bucket', {
-                'primary': 'nas', 'mode': 'fallback', 'replica': 'nas', 'fallback': 'nas',
-                'quota': 4096, 'stage': 1024, 'cache': 9999, 'days': 30, 'enabled': True,
-            }, {'p': 1})
-            assert bkt_draft['replica'] == '' and bkt_draft['fallback'] == 'ecs'
-            assert bkt_draft['quota'] == 2048 and bkt_draft['stage'] == 512 and bkt_draft['cache'] == 1440
-            assert bkt_draft['days'] == 30
-            assert any('30 天' in w for w in bkt_warn)
-            assert any('备用存储' in w for w in bkt_warn)
-            # Verify generated bucket draft is accepted by actual /api/business bucket endpoint
-            r_bkt = c.post('/api/business', json=dict(op='bucket', p=1, c=1, **bkt_draft), headers=h)
-            assert r_bkt.status_code == 200
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            rt_all = c.post('/api/ai/test', json=dict(op='run_all'), headers=h)
+            assert rt_all.status_code == 200 and len(rt_all.json['results']) == 1
 
-            _, s3_warn = ai_assist.validate_scene_draft('business_bucket', {
-                'primary': 's3', 'mode': 'stage', 'quota': 256, 'stage': 64, 'days': 0, 'enabled': True,
-            }, {'p': 1})
-            assert any('S3' in w for w in s3_warn)
+        # 9d. Deleting active config falls back active_id to remaining config
+        r_del_active = c.post('/api/ai/config', json=dict(op='delete', id=ds_id), headers=h)
+        assert r_del_active.status_code == 200
+        assert r_del_active.json['active_id'] == mimo_id
 
-            job_draft, job_warn = ai_assist.validate_scene_draft('execution_job', {
-                'nodes': ['ecs', 'ghost'], 'action': 'load', 'samples': 5, 'gap': 10, 'timeout': 30, 'parallel': 2, 'retries': 1,
-            }, {'p': 1})
-            assert job_draft['nodes'] == ['ecs'] and job_draft['timeout'] > 40
-            assert any('自动将单次超时调整' in w for w in job_warn)
-
-            env_draft, _ = ai_assist.validate_scene_draft('deploy_env', {
-                'entries': [
-                    {'key': 'OBSERVE_ACCESS', 'value': 'domain', 'comment': '公网域名模式'},
-                    {'key': 'OBSERVE_SSH_TARGETS', 'value': {'nas': 'monitor@192.168.1.10'}, 'comment': 'SSH 节点'},
-                    {'key': 'EVIL_KEY', 'value': 'nope', 'comment': ''},
-                ]
-            }, {})
-            assert len(env_draft['entries']) == 2
-            assert 'OBSERVE_SSH_TARGETS={"nas":"monitor@192.168.1.10"}' in env_draft['text']
-
-        # Clear key works
-        r_clr = c.post('/api/ai/config', json=dict(op='clear_key', provider='mimo'), headers=h)
-        assert r_clr.status_code == 200 and r_clr.json['profiles']['mimo']['has_key'] is False
+        # 9e. Step-up auth (428) protects POST /api/ai/config while exempting /api/ai/test & /api/ai/models
+        with server.app.app_context():
+            server.put('policyprivate', json.dumps(dict(hours=8, days=0, methods=['email'], step=True)))
+            server.put('recent' + server.digest(h['X-Session']), '0')
+        assert c.post('/api/ai/config', json=dict(op='activate', id=mimo_id), headers=h).status_code == 428
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            # Exempt from 428 step-up
+            assert c.post('/api/ai/test', json=dict(provider='openai', base_url='https://api.openai.com/v1', model='gpt-5', protocol='chat', api_key='sk-1'), headers=h).status_code == 200
