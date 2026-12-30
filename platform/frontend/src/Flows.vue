@@ -1,5 +1,6 @@
 <script setup>
 import {ref,computed,onMounted,onUnmounted} from 'vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 const props=defineProps(['a','api'])
 const p=ref(1),data=ref(),draft=ref(),busy=ref(false),msg=ref(''),detail=ref(),run=ref(),dialog=ref(),drag=ref(-1),actor=ref('trigger')
 const kinds={check:'节点检查',condition:'条件分支',approval:'人工审批',http:'HTTP 健康检查',python:'算术表达式',script:'Python 脚本',deploy:'发布计算服务',release:'测试版本标记',notify:'站内通知'}
@@ -68,6 +69,12 @@ async function send(op,x={}){
 async function show(r){
  try{detail.value=await props.api('flows?p='+p.value+'&run='+r.id);run.value=r;dialog.value.showModal()}catch(e){msg.value=e.message}
 }
+function applyAiWorkflow(aiDraft){
+ if(!draft.value||!aiDraft)return
+ if(aiDraft.name)draft.value.name=aiDraft.name
+ if(aiDraft.config)draft.value.config=JSON.parse(JSON.stringify(aiDraft.config))
+ msg.value='AI 工作流草稿已填入表单，请核对步骤与权限后再保存'
+}
 </script>
 <template>
 <article><section><label>项目<select :disabled="busy||!!draft" v-model="p" @change="data=null;load()"><option v-for="x in a.projects" :value="x.id">{{x.name}}</option></select></label><button @click="load">刷新</button><button class="primary" v-if="data&&!draft" @click="edit()">新建工作流</button></section>
@@ -78,6 +85,7 @@ async function show(r){
 <template v-if="data">
 <article v-if="draft">
 <section><b>{{draft.id?'编辑 v'+draft.version:'新工作流'}}</b><button @click="draft=null">放弃编辑</button></section>
+<AiConfigAssist scene="workflow" :context="{p}" apply-label="应用到工作流表单" @apply="applyAiWorkflow"/>
 <section><input maxlength="60" placeholder="工作流名称" v-model.trim="draft.name"><select v-model="cfg.mode" @change="cfg.grants.trigger=[]"><option v-for="(name,key) in modes" :value="key">{{name}}</option></select></section>
 <label v-if="cfg.mode==='timer'">每隔 <input type="number" min="1" max="43200" v-model.number="cfg.minutes"> 分钟</label>
 <section v-if="cfg.mode==='event'"><select v-model="cfg.sub" @change="cfg.grants.trigger=[]"><option value="">选择已配置的订阅</option><option v-for="s in data.subs" :value="s.id">{{s.repo}}</option></select><input placeholder="如 release" @input="cfg.grants.trigger=[]" v-model.trim="cfg.topic"></section>

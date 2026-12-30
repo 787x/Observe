@@ -12,6 +12,7 @@ class Request(f.Request):
  @property
  def max_content_length(self):
   if self.endpoint=='github':return 2097152
+  if self.endpoint=='ai_generate':return 262144
   return 8388608 if self.endpoint=='files' else 32768
 _dist_dir=Path(__file__).resolve().parent/'dist'
 if not _dist_dir.is_dir():_dist_dir=Path(__file__).resolve().parent.parent/'frontend'/'dist'
@@ -174,3 +175,6 @@ home.init(globals())
 
 import services
 services.init(globals())
+
+import ai_assist
+ai_assist.init(globals())

@@ -1,5 +1,6 @@
 <script setup>
 import Grants from './Grants.vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 import {ref,onMounted} from 'vue'
 const props=defineProps(['api','a']), db=ref(), p=ref(1), d=ref(), msg=ref(''), result=ref(''), filter=ref(''), origin=location.origin
 const labels={missing:"缺测",scheduled_off:"计划关机",devices:'设备状态',links:'链路质量',summary:'设备汇总',id:'标识',online:'在线',paused:'暂停',sample:'采样时间',cpu:'CPU',ram:'内存',disk:'磁盘',temperature:'温度',rx:'接收',tx:'发送',avg:'平均延迟',loss:'丢包率',count:'发送次数',received:'收到次数',total:'设备总数'}
@@ -21,6 +22,17 @@ async function run(op,r){
  d.value=null;msg.value='操作成功';await refresh()
  }catch(e){msg.value=e.message+' 请检查名称、授权和版本。'}
 }
+function applyAiRoute(aiDraft){
+ if(!d.value||!aiDraft)return
+ if(!d.value.id && aiDraft.slug)d.value.slug=aiDraft.slug
+ if(aiDraft.source)d.value.source=aiDraft.source
+ if(Array.isArray(aiDraft.fields))d.value.fields=[...aiDraft.fields]
+ if(Array.isArray(aiDraft.clients))d.value.clients=[...aiDraft.clients]
+ if(aiDraft.rpm!=null)d.value.rpm=aiDraft.rpm
+ if(typeof aiDraft.active==='boolean')d.value.active=aiDraft.active
+ if(aiDraft.options)d.value.options={aliases:{},ids:[],anonymous:false,...aiDraft.options}
+ msg.value='AI 接口草稿已填入表单，请核对字段与权限后保存版本'
+}
 </script>
 <template>
 <article><section><b>查询接口</b><select v-model="p" @change="d=null"><option v-for="x in a.projects" :value="x.id">{{x.name}}</option></select><button class="primary" @click="edit()">新增接口</button></section>
@@ -33,6 +45,7 @@ async function run(op,r){
 <Grants v-if="db" :db="db" :p="p" :a="a" :api="api"/>
 <article v-if="d&&db" class="editor">
 <section><b>{{d.id?'修改接口':'新增接口'}}</b><button @click="d=null">关闭</button></section>
+<AiConfigAssist scene="api_route" :context="{p}" apply-label="应用到接口表单" @apply="applyAiRoute"/>
 <form @submit.prevent="run('save',d)">
 <label>路径名 <input required pattern="[a-z][a-z0-9\-]{0,47}" placeholder="如 home-health" :disabled="!!d.id" v-model="d.slug"></label>
 <label>数据来源 <select v-model="d.source" @change="d.fields=[];d.options={aliases:{},anonymous:false,ids:[]}"><option v-for="(_,k) in db.fields" :value="k">{{labels[k]||k}}</option></select></label>

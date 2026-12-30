@@ -10,7 +10,8 @@ import Business from './Business.vue'
 import Panel from './Panel.vue'
 import ApiCenter from './ApiCenter.vue'
 import {canUsePasskey,createPasskey,getPasskey} from './webauthn'
-import {ref,computed,onMounted,onUnmounted,watch} from 'vue'
+import {ref,computed,onMounted,onUnmounted,watch,createApp} from 'vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 import {Activity,Download,KeyRound,LogOut,Settings2} from 'lucide-vue-next'
 
 const METHOD_LABELS:Record<string,string>={passkey:'通行密钥',totp:'TOTP 验证器',email:'邮箱验证码'}
@@ -112,6 +113,17 @@ function reauth():Promise<void>{
  })
 }
 ;(window as any).reauth=reauth
+;(window as any).observeAiMount=(el:HTMLElement,opts:any)=>{
+ const sub=createApp(AiConfigAssist,{
+  scene:opts.scene,
+  context:opts.context||{},
+  compact:opts.compact??true,
+  applyLabel:opts.applyLabel||'应用到表单',
+  onApply:(draft:any,res:any)=>opts.onApply?.(draft,res),
+ })
+ sub.mount(el)
+ return ()=>{try{sub.unmount()}catch{}}
+}
 
 async function reauthWithPasskeyDirect(){
  const s=reauthState.value

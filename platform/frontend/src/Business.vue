@@ -1,5 +1,6 @@
 <script setup>
 import {ref,computed,onMounted,watch} from 'vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 const {a,api}=defineProps(['a','api'])
 const p=ref(1),data=ref(),name=ref(''),c=ref(),view=ref('table'),err=ref(''),res=ref({items:[]}),page=ref(1),field=ref(''),value=ref(''),form=ref(),newName=ref(''),cols=ref([{name:'',type:'text'}]),policy=ref({}),cloud=ref({}),role=ref('off'),loading=ref(false)
 const filePage=ref(1)
@@ -62,6 +63,19 @@ async function download(o){
   const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=o.id+'.bin';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
  })
 }
+function applyAiTable(aiDraft){
+ if(!aiDraft)return
+ if(aiDraft.name)newName.value=aiDraft.name
+ if(Array.isArray(aiDraft.cols)&&aiDraft.cols.length){
+  cols.value=aiDraft.cols.map(x=>({name:x.name,type:x.type||'text'}))
+ }
+ err.value='AI 数据表草稿已填入，请核对字段后点击「创建并生成 API」'
+}
+function applyAiBucket(aiDraft){
+ if(!aiDraft)return
+ policy.value={...policy.value,...aiDraft}
+ err.value='AI 存储策略草稿已填入，请核对参数后点击「保存策略」'
+}
 </script>
 <template>
 <article><section><select v-model="p" :disabled="loading" @change="filePage=1;data=null;guard(load)"><option v-for="project in a.projects" :value="project.id">{{project.name}}</option></select>
@@ -72,6 +86,7 @@ async function download(o){
 <template v-if="data">
 <template v-if="view==='table'">
 <article><details><summary>新建数据表</summary>
+<AiConfigAssist scene="business_table" :context="{p}" compact apply-label="填入表结构" @apply="applyAiTable"/>
 <form @submit.prevent="create"><input required pattern="[a-z][a-z0-9_]{0,39}" v-model="newName" placeholder="表名，如 readings">
 <div class="stretch" v-for="(col,i) in cols"><input v-model="col.name" required pattern="[a-z][a-z0-9_]{0,39}" placeholder="字段名">
 <select v-model="col.type"><option value="text">文本</option><option value="number">数值</option><option value="bool">布尔值</option></select>
@@ -101,6 +116,7 @@ async function download(o){
 <input required v-model="cloud.bucket" placeholder="Bucket"><input required v-model="cloud.region" placeholder="Region"><input required v-model="cloud.access" placeholder="Access Key ID"><input required type="password" autocomplete="new-password" v-model="cloud.secret" placeholder="Secret Access Key"><button>保存</button></form>
 <p>使用专用账号，仅授权 observe/ 前缀。已有 S3 文件时不能更换存储桶。</p></details></article>
 <article v-if="c"><section><b>应用 #{{c}} · 上传策略</b><label><input type="checkbox" v-model="policy.enabled">启用文件 API</label></section>
+<AiConfigAssist scene="business_bucket" :context="{p,c}" compact apply-label="填入存储策略" @apply="applyAiBucket"/>
 <p>已用 {{mib(data.usage[c]?.used)}} MiB · 暂存 {{mib(data.usage[c]?.staged)}} MiB · 缓存 {{mib(data.usage[c]?.cached)}} MiB · 共 {{data.usage[c]?.count||0}} 个文件</p>
 <progress v-if="data.buckets[c]" :max="data.buckets[c].quota*1048576" :value="data.usage[c]?.used||0"/>
 <form @submit.prevent="save('bucket',policy)">

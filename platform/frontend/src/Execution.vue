@@ -1,5 +1,6 @@
 <script setup>
 import {ref,onMounted,onUnmounted,computed} from 'vue'
+import AiConfigAssist from './AiConfigAssist.vue'
 const props=defineProps(['a','api'])
 const p=ref(1),page=ref(1),data=ref(),detail=ref(),current=ref(),dlg=ref(),msg=ref(''),busy=ref(false),name=ref(''),secret=ref(''),clock=ref(Date.now()/1000)
 const options=ref({nodes:[],action:'system',timeout:30,retries:1,parallel:2,samples:1,gap:3})
@@ -50,6 +51,11 @@ async function run(op,x={}){
 }
 onMounted(()=>{load();timer=setInterval(()=>{if(!document.hidden&&!busy.value)load()},4000)})
 onUnmounted(()=>clearInterval(timer))
+function applyAiJob(aiDraft){
+ if(!aiDraft)return
+ options.value={...options.value,...aiDraft}
+ msg.value='AI 巡检任务草稿已填入，请核对节点与参数后点击执行'
+}
 </script>
 <template>
 <article><section><label>任务项目 <select v-model="p" :disabled="busy" @change="page=1;secret=msg='';data=null;load()"><option v-for="v in a.projects" :value="v.id">{{v.name}}</option></select></label>
@@ -59,6 +65,7 @@ onUnmounted(()=>clearInterval(timer))
 <div v-if="secret"><b>Agent 令牌仅显示一次，保存在节点的专用凭据文件中。</b><pre>{{secret}}</pre><button @click="secret=''">隐藏</button></div></article>
 <template v-if="data">
 <article><section><b>选择执行节点</b><small>全局节点 · 仅管理员可派发</small></section>
+<AiConfigAssist scene="execution_job" :context="{p}" compact apply-label="填入任务参数" @apply="applyAiJob"/>
 <div class="targets"><label class="target" v-for="n in data.nodes" :class="{chosen:options.nodes.includes(n.id)}">
 <input type="checkbox" v-model="options.nodes" :value="n.id" :disabled="!usable(n)&&!options.nodes.includes(n.id)">
 <div><b>{{n.name}}</b><p>{{labels[n.kind]}} · <span :class="{good:usable(n)&&n.healthy&&status(n)!=='离线'}">{{status(n)}}</span></p><small>{{n.seen?fmt(n.seen):'等待首次回报'}}</small></div></label></div>
