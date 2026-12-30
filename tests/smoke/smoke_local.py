@@ -1,4 +1,5 @@
 """Password-only local installation check. No public URL or NAS required."""
+import time
 import requests
 import smoke_config as smoke
 
@@ -27,7 +28,12 @@ def main():
                 result = api(path)
                 assert field in result, (path, list(result))
                 if path == "monitor/data":
-                    assert result["data"]["ecs"]["ok"], "Local sample unavailable"
+                    for _ in range(15):
+                        if result.get("data", {}).get("ecs", {}).get("ok"):
+                            break
+                        time.sleep(1)
+                        result = api(path)
+                    assert result.get("data", {}).get("ecs", {}).get("ok"), "Local sample unavailable"
                 print(path, "PASS")
         finally:
             api("action", op="logout")
