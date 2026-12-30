@@ -1,0 +1,78 @@
+name: E2E Install & Smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-install:
+    name: Ubuntu E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJson('["ubuntu-24.04"]') || fromJson('["ubuntu-24.04", "ubuntu-22.04"]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run read-only preflight check
+        run: sudo bash deploy/install.sh --check --non-interactive
+
+      - name: Run minimal installation
+        run: sudo bash deploy/install.sh --minimal --non-interactive
+
+      - name: Verify systemd services are active
+        run: |
+          systemctl is-active observe.service
+          systemctl is-active observe-v2.service
+
+      - name: Run local API smoke test
+        run: |
+          OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
+            /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
+
+      - name: Run Playwright browser smoke test
+        run: |
+          python3 -m venv /tmp/observe-smoke-venv
+          /tmp/observe-smoke-venv/bin/pip install --quiet playwright
+          /tmp/observe-smoke-venv/bin/playwright install --with-deps chromium
+          OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
+            /tmp/observe-smoke-venv/bin/python tests/smoke/smoke.py
+
+      - name: Verify upgrade flow and re-run smoke test
+        run: |
+          sudo bash deploy/install.sh --upgrade --check --non-interactive
+          sudo bash deploy/install.sh --upgrade --non-interactive
+          systemctl is-active observe.service
+          systemctl is-active observe-v2.service
+          OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
+            /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
+
+      - name: Verify rollback flow and re-run smoke test
+        run: |
+          sudo bash deploy/install.sh --rollback --check --non-interactive
+          sudo bash deploy/install.sh --rollback --non-interactive --yes
+          systemctl is-active observe.service
+          systemctl is-active observe-v2.service
+          OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
+            /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
+
+      - name: Collect service diagnostics on failure
+        if: failure()
+        run: |
+          sudo systemctl status observe.service observe-v2.service --no-pager || true
+          sudo journalctl -u observe.service -u observe-v2.service --no-pager -n 100 || true

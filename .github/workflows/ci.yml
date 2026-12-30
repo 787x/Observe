@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nginx for template validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            collector/requirements.txt
+            platform/backend/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r collector/requirements.txt -r platform/backend/requirements.txt pytest pytest-cov
+
+      - name: Run unit tests (including Linux systemd/nginx/transaction checks)
+        run: |
+          python -m pytest tests/unit -v \
+            --cov=observe_config \
+            --cov=collector \
+            --cov=platform/backend \
+            --cov=deploy \
+            --cov-report=term-missing
+
+  frontend-build:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: platform/frontend/package-lock.json
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify build outputs and JS syntax
+        run: |
+          for file in dist/index.html dist/classic.css dist/monitor.js dist/nacl.js dist/share.html dist/share.js dist/theme.js; do
+            test -s "$file" || { echo "Missing or empty build artifact: $file"; exit 1; }
+          done
+          test -n "$(ls -A dist/assets)" || { echo "dist/assets is empty"; exit 1; }
+          node --check dist/monitor.js
+          node --check dist/share.js
+          node --check dist/theme.js
+
+  static-checks:
+    name: Static & Repo Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python syntax compilation check
+        run: |
+          python3 -m compileall -q observe_config.py collector platform/backend helpers deploy tests
+
+      - name: Python Ruff check (high-confidence errors)
+        run: |
+          pip install --quiet ruff
+          ruff check --select E9,F63,F7,F82 observe_config.py collector platform/backend helpers deploy tests
+
+      - name: Shell POSIX syntax and ShellCheck
+        run: |
+          SCRIPTS="deploy/install.sh collector/node.sh collector/probe.sh helpers/runner/inspect.sh"
+          for s in $SCRIPTS; do
+            echo "Checking POSIX sh syntax: $s"
+            sh -n "$s"
+          done
+          echo "Running ShellCheck (blocking on errors)..."
+          shellcheck -s sh -S error $SCRIPTS
+          echo "Running ShellCheck (advisory warnings)..."
+          shellcheck -s sh -S warning $SCRIPTS || true
+
+      - name: Verify LF line endings on Linux scripts and templates
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          targets = [
+              *pathlib.Path('.').glob('deploy/install.sh'),
+              *pathlib.Path('collector').glob('*.sh'),
+              *pathlib.Path('helpers').rglob('*.sh'),
+              *pathlib.Path('deploy/systemd').iterdir(),
+              *pathlib.Path('deploy/nginx').iterdir(),
+          ]
+          bad = [str(p) for p in sorted(targets) if p.is_file() and b'\r\n' in p.read_bytes()]
+          if bad:
+              print('CRLF detected in Linux files:', ', '.join(bad))
+              sys.exit(1)
+          print(f'Verified LF line endings on {len(targets)} Linux files.')
+          PY
+
+      - name: Validate JSON files
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          for path in (
+              'collector/settings.example.json',
+              'platform/frontend/package.json',
+              'platform/frontend/package-lock.json',
+          ):
+              json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+              print(f'Valid JSON: {path}')
+          PY
+
+  docs-links:
+    name: Docs Link Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check internal Markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --no-progress README.md "docs/**/*.md"
+          fail: true

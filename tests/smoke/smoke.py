@@ -1,9 +1,12 @@
+import os
+import sys
 import smoke_config as smoke
 from playwright.sync_api import sync_playwright
 import uuid
 pw=smoke.password()
+channel=os.environ.get('OBSERVE_SMOKE_BROWSER_CHANNEL','msedge' if sys.platform=='win32' else '')
 with sync_playwright() as p:
- b=p.chromium.launch(channel='msedge')
+ b=p.chromium.launch(**({'channel':channel} if channel else {}))
  q=b.new_page(viewport={'width':375,'height':812})
  q.set_default_timeout(5000);q.on('pageerror',lambda e:print(str(e)[:120]))
  q.goto(smoke.private()+'/')
