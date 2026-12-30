@@ -1,11 +1,16 @@
-"""AI natural-language configuration assistant with OpenAI Chat/Responses, DeepSeek and MiMo adapters."""
+"""AI natural-language configuration assistant with multi-profile management, connection testing, and scheduled checks."""
+from datetime import datetime
+from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import urlparse
 import ipaddress
 import json
 import math
+import os
 import re
+import secrets
 import sys
+import threading
 import time
 import flask as f
 import requests
@@ -20,10 +25,13 @@ import mcp_gateway as mcp_mod
 import execution as ex_mod
 import flows as flows_mod
 import events as events_mod
-import business as biz_mod
+import security as sec_mod
 
 CONFIG_KEY = 'ai_config'
 REQUEST_TIMEOUT = 90
+TEST_TIMEOUT = 25
+MAX_CONFIGS = 30
+MAX_INTERVAL_MINUTES = 525600  # 1 year (no 1440-minute cap)
 
 PROVIDERS = {
     'openai': {
@@ -57,8 +65,8 @@ PROVIDERS = {
         'protocols': ['chat', 'responses'],
         'default_protocol': 'chat',
         'reasoning_levels': ['default', 'none', 'low', 'medium', 'high'],
-        'key_url': 'https://platform.xiaomimimo.com',
-        'key_label': '前往小米 MiMo 开放平台获取 API Key',
+        'key_url': 'https://mimo.mi.com/platform/console/api-keys',
+        'key_label': '前往 Xiaomi MiMo 开放平台获取 API Key',
         'supports_chatgpt_oauth': False,
         'docs_note': '官方适配小米 MiMo（原生支持 Chat Completions 与 Responses API；Token Plan 订阅用户可将 Base URL 改为 https://token-plan-cn.xiaomimimo.com/v1）。',
     },
@@ -67,6 +75,8 @@ PROVIDERS = {
 VALID_PROTOCOLS = ('chat', 'responses')
 VALID_AUTH_MODES = ('api_key', 'chatgpt_oauth')
 VALID_REASONING_LEVELS = ('default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+VALID_MONITOR_MODES = ('interval', 'daily_time')
+VALID_MONITOR_SCOPES = ('active', 'all')
 
 _NON_CHAT_MODEL_RE = re.compile(
     r'(?:^|[-_/.:])('
@@ -81,6 +91,7 @@ _NON_CHAT_MODEL_RE = re.compile(
 )
 
 _THINK_TAG_RE = re.compile(r'<think>([\s\S]*?)</think>', re.IGNORECASE)
+_TIME_RE = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)$')
 
 LIMIT_FIELDS = {
     'busy': (1, 100),
@@ -126,9 +137,12 @@ ENV_ALLOWED_KEYS = {
 
 ENV_JSON_KEYS = ('OBSERVE_SSH_TARGETS', 'OBSERVE_DDNS_RECORDS', 'OBSERVE_LINKS')
 
+_check_lock = threading.Lock()
+_app_ref = None
+
 
 def init(ns):
-    global sql, rows, get, put, log, data_fn
+    global sql, rows, get, put, log, data_fn, _app_ref
     sql = ns['sql']
     rows = ns['rows']
     get = ns['get']
@@ -136,9 +150,13 @@ def init(ns):
     log = ns['log']
     data_fn = ns['data']
     app = ns['app']
+    _app_ref = app
     app.add_url_rule('/api/ai/config', 'ai_config', config_endpoint, methods=['GET', 'POST'])
     app.add_url_rule('/api/ai/models', 'ai_models', models_endpoint, methods=['POST'])
+    app.add_url_rule('/api/ai/test', 'ai_test', test_endpoint, methods=['POST'])
     app.add_url_rule('/api/ai/generate', 'ai_generate', generate_endpoint, methods=['POST'])
+    if os.getenv('OBSERVE_WORKERS') == '1':
+        threading.Thread(target=_monitor_worker, args=(app,), daemon=True).start()
 
 
 def is_chat_model(model_id):
@@ -152,21 +170,123 @@ def is_chat_model(model_id):
     return True
 
 
-def _default_profile(provider_id):
-    meta = PROVIDERS[provider_id]
+def _default_health():
     return {
-        'base_url': meta['base_url'],
-        'model': '',
-        'protocol': meta['default_protocol'],
-        'reasoning_effort': 'default',
-        'auth_mode': 'api_key',
-        'api_key': '',
-        'oauth_reservation': {
-            'provider': 'chatgpt_subscription',
-            'status': 'planned',
-            'account_hint': '',
-            'expires_at': 0,
-        },
+        'status': 'unknown',  # unknown | ok | error
+        'last_checked': 0,
+        'ms': 0,
+        'error': '',
+        'fail_count': 0,
+        'alerted': False,
+    }
+
+
+def _default_monitor():
+    return {
+        'enabled': False,
+        'schedule_mode': 'interval',  # interval | daily_time
+        'interval_minutes': 60,
+        'daily_times': ['08:00'],
+        'timezone': 'Asia/Shanghai',
+        'last_slot': '',
+        'scope': 'active',  # active | all
+        'notify_home': True,
+        'notify_email': False,
+    }
+
+
+def _normalize_health(raw):
+    base = _default_health()
+    if not isinstance(raw, dict):
+        return base
+    if raw.get('status') in ('unknown', 'ok', 'error'):
+        base['status'] = raw['status']
+    for k in ('last_checked', 'ms', 'fail_count'):
+        try:
+            base[k] = max(0, int(raw.get(k, 0)))
+        except (TypeError, ValueError):
+            pass
+    base['error'] = str(raw.get('error') or '')[:300]
+    base['alerted'] = bool(raw.get('alerted', False))
+    return base
+
+
+def _normalize_monitor(raw):
+    base = _default_monitor()
+    if not isinstance(raw, dict):
+        return base
+    base['enabled'] = bool(raw.get('enabled', False))
+    if raw.get('schedule_mode') in VALID_MONITOR_MODES:
+        base['schedule_mode'] = raw['schedule_mode']
+    try:
+        iv = int(raw.get('interval_minutes', 60))
+        base['interval_minutes'] = max(5, min(MAX_INTERVAL_MINUTES, iv))
+    except (TypeError, ValueError):
+        pass
+    dts = raw.get('daily_times')
+    if isinstance(dts, list):
+        clean_times = sorted({str(t).strip() for t in dts if isinstance(t, str) and _TIME_RE.fullmatch(t.strip())})[:12]
+        if clean_times:
+            base['daily_times'] = clean_times
+    tz = str(raw.get('timezone') or 'Asia/Shanghai').strip()
+    try:
+        sched_mod.resolve_tz(tz)
+        base['timezone'] = tz
+    except ValueError:
+        pass
+    base['last_slot'] = str(raw.get('last_slot') or '')[:32]
+    if raw.get('scope') in VALID_MONITOR_SCOPES:
+        base['scope'] = raw['scope']
+    base['notify_home'] = bool(raw.get('notify_home', True))
+    base['notify_email'] = bool(raw.get('notify_email', False))
+    return base
+
+
+def _normalize_config_item(item):
+    if not isinstance(item, dict):
+        return None
+    provider = str(item.get('provider') or 'openai').strip()
+    if provider not in PROVIDERS:
+        provider = 'openai'
+    meta = PROVIDERS[provider]
+    cid = str(item.get('id') or '').strip()
+    if not cid or len(cid) > 48:
+        cid = 'cfg_' + secrets.token_hex(6)
+    name = str(item.get('name') or '').strip()[:48] or meta['label']
+    base_url = str(item.get('base_url') or meta['base_url']).strip().rstrip('/')
+    model = str(item.get('model') or '').strip()[:128]
+    protocol = str(item.get('protocol') or meta['default_protocol']).strip()
+    if protocol not in VALID_PROTOCOLS:
+        protocol = meta['default_protocol']
+    reasoning_effort = str(item.get('reasoning_effort') or 'default').strip()
+    if reasoning_effort not in VALID_REASONING_LEVELS:
+        reasoning_effort = 'default'
+    auth_mode = str(item.get('auth_mode') or 'api_key').strip()
+    if auth_mode not in VALID_AUTH_MODES:
+        auth_mode = 'api_key'
+    api_key = str(item.get('api_key') or '').strip()
+    oauth_res = {
+        'provider': 'chatgpt_subscription',
+        'status': 'planned',
+        'account_hint': '',
+        'expires_at': 0,
+    }
+    if isinstance(item.get('oauth_reservation'), dict):
+        for k in ('provider', 'status', 'account_hint', 'expires_at'):
+            if k in item['oauth_reservation']:
+                oauth_res[k] = item['oauth_reservation'][k]
+    return {
+        'id': cid,
+        'name': name,
+        'provider': provider,
+        'base_url': base_url,
+        'model': model,
+        'protocol': protocol,
+        'reasoning_effort': reasoning_effort,
+        'auth_mode': auth_mode,
+        'api_key': api_key,
+        'oauth_reservation': oauth_res,
+        'health': _normalize_health(item.get('health')),
     }
 
 
@@ -176,31 +296,71 @@ def _load_raw_config():
         raw = json.loads(get(CONFIG_KEY) or '{}')
     except (TypeError, ValueError):
         raw = {}
-    active = raw.get('active_provider')
-    if active not in PROVIDERS:
-        active = 'openai'
-    profiles = {}
-    saved_profiles = raw.get('profiles') if isinstance(raw.get('profiles'), dict) else {}
-    for pid in PROVIDERS:
-        base = _default_profile(pid)
-        item = saved_profiles.get(pid) if isinstance(saved_profiles.get(pid), dict) else {}
-        for k in ('base_url', 'model', 'protocol', 'reasoning_effort', 'auth_mode', 'api_key'):
-            if k in item and isinstance(item[k], str):
-                base[k] = item[k]
-        if base['protocol'] not in VALID_PROTOCOLS:
-            base['protocol'] = PROVIDERS[pid]['default_protocol']
-        if base['reasoning_effort'] not in VALID_REASONING_LEVELS:
-            base['reasoning_effort'] = 'default'
-        if base['auth_mode'] not in VALID_AUTH_MODES:
-            base['auth_mode'] = 'api_key'
-        if isinstance(item.get('oauth_reservation'), dict):
-            base['oauth_reservation'].update({
-                k: item['oauth_reservation'][k]
-                for k in ('provider', 'status', 'account_hint', 'expires_at')
-                if k in item['oauth_reservation']
+
+    # Migrate legacy v1 {active_provider, profiles} format losslessly
+    if isinstance(raw, dict) and 'configs' not in raw and isinstance(raw.get('profiles'), dict):
+        configs = []
+        active_prov = raw.get('active_provider') if raw.get('active_provider') in PROVIDERS else 'openai'
+        active_id = ''
+        for pid, p in raw['profiles'].items():
+            if pid not in PROVIDERS or not isinstance(p, dict):
+                continue
+            has_content = bool(p.get('api_key') or p.get('model') or pid == active_prov)
+            if not has_content:
+                continue
+            cid = 'cfg_' + pid
+            item = _normalize_config_item({
+                **p,
+                'id': cid,
+                'provider': pid,
+                'name': PROVIDERS[pid]['label'] + (f" · {p.get('model')}" if p.get('model') else ''),
             })
-        profiles[pid] = base
-    return {'active_provider': active, 'profiles': profiles}
+            if item:
+                configs.append(item)
+                if pid == active_prov:
+                    active_id = cid
+        if not active_id and configs:
+            active_id = configs[0]['id']
+        return {
+            'version': 2,
+            'active_id': active_id,
+            'configs': configs,
+            'monitor': _default_monitor(),
+        }
+
+    configs = []
+    seen = set()
+    for item in (raw.get('configs') if isinstance(raw.get('configs'), list) else []):
+        norm = _normalize_config_item(item)
+        if norm and norm['id'] not in seen:
+            seen.add(norm['id'])
+            configs.append(norm)
+    active_id = str(raw.get('active_id') or '')
+    if active_id not in seen:
+        active_id = configs[0]['id'] if configs else ''
+    return {
+        'version': 2,
+        'active_id': active_id,
+        'configs': configs,
+        'monitor': _normalize_monitor(raw.get('monitor')),
+    }
+
+
+def _save_raw_config(cfg):
+    put(CONFIG_KEY, json.dumps(cfg, ensure_ascii=False))
+
+
+def _find_config(cfg, cid):
+    for item in cfg['configs']:
+        if item['id'] == cid:
+            return item
+    return None
+
+
+def _is_profile_ready(p):
+    if not p:
+        return False
+    return bool(p.get('base_url') and p.get('model') and (p.get('auth_mode') == 'api_key' and p.get('api_key')))
 
 
 def _mask_key(key):
@@ -211,29 +371,65 @@ def _mask_key(key):
     return key[:4] + '…' + key[-4:]
 
 
-def _public_config(cfg):
-    profiles = {}
-    for pid, p in cfg['profiles'].items():
-        profiles[pid] = {
-            'base_url': p['base_url'],
-            'model': p['model'],
-            'protocol': p['protocol'],
-            'reasoning_effort': p['reasoning_effort'],
-            'auth_mode': p['auth_mode'],
-            'has_key': bool(p['api_key']),
-            'key_mask': _mask_key(p['api_key']),
-            'oauth_reservation': p['oauth_reservation'],
-        }
-    active = cfg['active_provider']
-    ap = cfg['profiles'][active]
-    ready = bool(ap['base_url'] and ap['model'] and (
-        (ap['auth_mode'] == 'api_key' and ap['api_key'])
-    ))
+def _public_item(p):
     return {
-        'active_provider': active,
-        'ready': ready,
-        'profiles': profiles,
+        'id': p['id'],
+        'name': p['name'],
+        'provider': p['provider'],
+        'base_url': p['base_url'],
+        'model': p['model'],
+        'protocol': p['protocol'],
+        'reasoning_effort': p['reasoning_effort'],
+        'auth_mode': p['auth_mode'],
+        'has_key': bool(p['api_key']),
+        'key_mask': _mask_key(p['api_key']),
+        'ready': _is_profile_ready(p),
+        'oauth_reservation': p['oauth_reservation'],
+        'health': p['health'],
+    }
+
+
+def _public_config(cfg):
+    active = _find_config(cfg, cfg['active_id'])
+    return {
+        'version': 2,
+        'active_id': cfg['active_id'],
+        'ready': _is_profile_ready(active),
+        'configs': [_public_item(p) for p in cfg['configs']],
+        'monitor': cfg['monitor'],
         'providers': PROVIDERS,
+    }
+
+
+def health_summary():
+    """Return AI model health summary for the homepage todo center."""
+    try:
+        cfg = _load_raw_config()
+    except Exception:
+        return {'total': 0, 'ready': False, 'monitor_enabled': False, 'notify_home': True, 'unhealthy': []}
+    active = _find_config(cfg, cfg['active_id'])
+    mon = cfg['monitor']
+    unhealthy = []
+    if mon.get('notify_home', True):
+        for p in cfg['configs']:
+            h = p['health']
+            if h.get('status') == 'error':
+                unhealthy.append({
+                    'id': p['id'],
+                    'name': p['name'],
+                    'provider': p['provider'],
+                    'model': p['model'],
+                    'error': h.get('error') or '连接失败',
+                    'last_checked': h.get('last_checked', 0),
+                    'fail_count': h.get('fail_count', 1),
+                    'is_active': p['id'] == cfg['active_id'],
+                })
+    return {
+        'total': len(cfg['configs']),
+        'ready': _is_profile_ready(active),
+        'monitor_enabled': bool(mon.get('enabled')),
+        'notify_home': bool(mon.get('notify_home', True)),
+        'unhealthy': unhealthy,
     }
 
 
@@ -270,7 +466,7 @@ def resolve_auth(profile):
         raise NotImplementedError('Sign in with ChatGPT（订阅额度认证）将在后续版本开放，当前请先使用 API Key。')
     key = (profile.get('api_key') or '').strip()
     if not key:
-        raise ValueError('请先在偏好设置中配置模型 API Key')
+        raise ValueError('请先配置模型 API Key')
     return {'Authorization': f'Bearer {key}'}
 
 
@@ -278,76 +474,201 @@ def config_endpoint():
     if f.request.method == 'GET':
         return _public_config(_load_raw_config())
     x = f.request.json or {}
+    op = str(x.get('op') or 'save').strip()
     cfg = _load_raw_config()
-    provider = str(x.get('provider') or cfg['active_provider']).strip()
-    if provider not in PROVIDERS:
-        f.abort(400)
-    profile = cfg['profiles'][provider]
 
-    if x.get('op') == 'clear_key':
-        profile['api_key'] = ''
-        put(CONFIG_KEY, json.dumps(cfg))
-        log('清除 AI 密钥 · ' + provider)
+    if op == 'activate':
+        cid = str(x.get('id') or '').strip()
+        target = _find_config(cfg, cid)
+        if not target:
+            return f.jsonify(error='未找到指定的模型配置'), 404
+        cfg['active_id'] = cid
+        _save_raw_config(cfg)
+        log('切换 AI 模型配置 · ' + target['name'])
         return _public_config(cfg)
 
+    if op == 'delete':
+        cid = str(x.get('id') or '').strip()
+        target = _find_config(cfg, cid)
+        if not target:
+            return f.jsonify(error='未找到指定的模型配置'), 404
+        cfg['configs'] = [p for p in cfg['configs'] if p['id'] != cid]
+        if cfg['active_id'] == cid:
+            cfg['active_id'] = cfg['configs'][0]['id'] if cfg['configs'] else ''
+        _save_raw_config(cfg)
+        log('删除 AI 模型配置 · ' + target['name'])
+        return _public_config(cfg)
+
+    if op == 'clear_key':
+        cid = str(x.get('id') or '').strip()
+        target = _find_config(cfg, cid)
+        if not target:
+            return f.jsonify(error='未找到指定的模型配置'), 404
+        target['api_key'] = ''
+        target['health'] = _default_health()
+        _save_raw_config(cfg)
+        log('清除 AI 密钥 · ' + target['name'])
+        return _public_config(cfg)
+
+    if op == 'save_monitor':
+        m = x.get('monitor') if isinstance(x.get('monitor'), dict) else x
+        schedule_mode = str(m.get('schedule_mode') or 'interval').strip()
+        if schedule_mode not in VALID_MONITOR_MODES:
+            return f.jsonify(error='不支持的定时检测模式'), 400
+        try:
+            iv = int(m.get('interval_minutes', 60))
+        except (TypeError, ValueError):
+            return f.jsonify(error='检测间隔必须为整数分钟'), 400
+        if not 5 <= iv <= MAX_INTERVAL_MINUTES:
+            return f.jsonify(error=f'检测间隔须在 5–{MAX_INTERVAL_MINUTES} 分钟之间'), 400
+
+        raw_times = m.get('daily_times')
+        if not isinstance(raw_times, list):
+            raw_times = cfg['monitor']['daily_times']
+        clean_times = []
+        for t in raw_times:
+            ts = str(t or '').strip()
+            if not _TIME_RE.fullmatch(ts):
+                return f.jsonify(error=f'无效的每日时间点：{ts}（须为 HH:MM）'), 400
+            if ts not in clean_times:
+                clean_times.append(ts)
+        clean_times.sort()
+        if schedule_mode == 'daily_time' and not 1 <= len(clean_times) <= 12:
+            return f.jsonify(error='每日特定时间模式须设置 1–12 个时间点'), 400
+
+        tz = str(m.get('timezone') or 'Asia/Shanghai').strip()
+        try:
+            sched_mod.resolve_tz(tz)
+        except ValueError as exc:
+            return f.jsonify(error=str(exc)), 400
+
+        scope = str(m.get('scope') or 'active').strip()
+        if scope not in VALID_MONITOR_SCOPES:
+            return f.jsonify(error='不支持的检测范围'), 400
+
+        cfg['monitor'] = {
+            'enabled': bool(m.get('enabled', False)),
+            'schedule_mode': schedule_mode,
+            'interval_minutes': iv,
+            'daily_times': clean_times or ['08:00'],
+            'timezone': tz,
+            'last_slot': cfg['monitor'].get('last_slot', ''),
+            'scope': scope,
+            'notify_home': bool(m.get('notify_home', True)),
+            'notify_email': bool(m.get('notify_email', False)),
+        }
+        _save_raw_config(cfg)
+        log('更新 AI 定时巡检配置')
+        return _public_config(cfg)
+
+    if op != 'save':
+        return f.jsonify(error='不支持的操作类型'), 400
+
+    provider = str(x.get('provider') or 'openai').strip()
+    if provider not in PROVIDERS:
+        return f.jsonify(error='未知的模型供应商'), 400
+
+    cid = str(x.get('id') or '').strip()
+    existing = _find_config(cfg, cid) if cid else None
+    if not existing and len(cfg['configs']) >= MAX_CONFIGS:
+        return f.jsonify(error=f'最多保存 {MAX_CONFIGS} 套模型配置'), 400
+
     try:
-        base_url = _validate_base_url(x.get('base_url', profile['base_url']))
+        base_url = _validate_base_url(x.get('base_url', existing['base_url'] if existing else PROVIDERS[provider]['base_url']))
     except ValueError as exc:
         return f.jsonify(error=str(exc)), 400
 
-    protocol = str(x.get('protocol') or profile['protocol']).strip()
+    protocol = str(x.get('protocol') or (existing['protocol'] if existing else PROVIDERS[provider]['default_protocol'])).strip()
     if protocol not in VALID_PROTOCOLS:
         return f.jsonify(error='不支持的接口协议'), 400
 
-    reasoning_effort = str(x.get('reasoning_effort') or profile['reasoning_effort']).strip()
+    reasoning_effort = str(x.get('reasoning_effort') or (existing['reasoning_effort'] if existing else 'default')).strip()
     if reasoning_effort not in VALID_REASONING_LEVELS:
         return f.jsonify(error='不支持的推理等级'), 400
 
-    auth_mode = str(x.get('auth_mode') or profile['auth_mode']).strip()
+    auth_mode = str(x.get('auth_mode') or (existing['auth_mode'] if existing else 'api_key')).strip()
     if auth_mode not in VALID_AUTH_MODES:
         return f.jsonify(error='不支持的认证方式'), 400
     if auth_mode == 'chatgpt_oauth' and not PROVIDERS[provider]['supports_chatgpt_oauth']:
         return f.jsonify(error='仅 OpenAI 兼容预设支持预留 ChatGPT 订阅认证'), 400
 
-    model = str(x.get('model', profile['model'])).strip()
+    model = str(x.get('model', existing['model'] if existing else '')).strip()
     if len(model) > 128:
         return f.jsonify(error='模型名称过长'), 400
 
-    profile['base_url'] = base_url
-    profile['protocol'] = protocol
-    profile['reasoning_effort'] = reasoning_effort
-    profile['auth_mode'] = auth_mode
-    profile['model'] = model
+    raw_name = str(x.get('name') or '').strip()
+    name = raw_name[:48] if raw_name else (f"{PROVIDERS[provider]['label']} · {model}" if model else PROVIDERS[provider]['label'])
 
-    if 'api_key' in x and isinstance(x['api_key'], str) and x['api_key'].strip():
-        profile['api_key'] = x['api_key'].strip()
+    new_key = str(x.get('api_key') or '').strip()
+    api_key = new_key if new_key else (existing['api_key'] if existing else '')
 
-    if x.get('set_active', True):
-        cfg['active_provider'] = provider
+    if existing:
+        conn_changed = (
+            existing['provider'] != provider
+            or existing['base_url'] != base_url
+            or existing['model'] != model
+            or existing['protocol'] != protocol
+            or existing['auth_mode'] != auth_mode
+            or bool(new_key)
+        )
+        existing['name'] = name
+        existing['provider'] = provider
+        existing['base_url'] = base_url
+        existing['model'] = model
+        existing['protocol'] = protocol
+        existing['reasoning_effort'] = reasoning_effort
+        existing['auth_mode'] = auth_mode
+        existing['api_key'] = api_key
+        if conn_changed:
+            existing['health'] = _default_health()
+        saved_id = existing['id']
+    else:
+        saved_id = 'cfg_' + secrets.token_hex(6)
+        cfg['configs'].append({
+            'id': saved_id,
+            'name': name,
+            'provider': provider,
+            'base_url': base_url,
+            'model': model,
+            'protocol': protocol,
+            'reasoning_effort': reasoning_effort,
+            'auth_mode': auth_mode,
+            'api_key': api_key,
+            'oauth_reservation': {
+                'provider': 'chatgpt_subscription',
+                'status': 'planned',
+                'account_hint': '',
+                'expires_at': 0,
+            },
+            'health': _default_health(),
+        })
 
-    put(CONFIG_KEY, json.dumps(cfg))
-    log('更新 AI 模型配置 · ' + provider)
-    return _public_config(cfg)
+    if x.get('set_active', False) or not cfg['active_id']:
+        cfg['active_id'] = saved_id
+
+    _save_raw_config(cfg)
+    log('保存 AI 模型配置 · ' + name)
+    out = _public_config(cfg)
+    out['saved_id'] = saved_id
+    return out
 
 
 def models_endpoint():
     x = f.request.json or {}
     cfg = _load_raw_config()
-    provider = str(x.get('provider') or cfg['active_provider']).strip()
+    cid = str(x.get('id') or '').strip()
+    saved = _find_config(cfg, cid) if cid else None
+    provider = str(x.get('provider') or (saved['provider'] if saved else 'openai')).strip()
     if provider not in PROVIDERS:
         return f.jsonify(error='未知的模型供应商'), 400
-    saved = cfg['profiles'][provider]
     try:
-        base_url = _validate_base_url(x.get('base_url') or saved['base_url'])
+        base_url = _validate_base_url(x.get('base_url') or (saved['base_url'] if saved else PROVIDERS[provider]['base_url']))
     except ValueError as exc:
         return f.jsonify(error=str(exc)), 400
 
-    temp_profile = dict(saved)
+    temp_profile = dict(saved) if saved else {'auth_mode': 'api_key', 'api_key': ''}
     if isinstance(x.get('api_key'), str) and x['api_key'].strip():
         temp_profile['api_key'] = x['api_key'].strip()
-    elif base_url != (saved.get('base_url') or '').strip().rstrip('/'):
-        # Never forward a previously saved API key to a different unverified base_url
-        temp_profile['api_key'] = ''
     if isinstance(x.get('auth_mode'), str) and x['auth_mode'].strip():
         temp_profile['auth_mode'] = x['auth_mode'].strip()
 
@@ -381,7 +702,6 @@ def models_endpoint():
         if isinstance(mid, str) and mid.strip():
             raw_ids.append(mid.strip())
 
-    # Deduplicate preserving sort order
     unique_ids = sorted(set(raw_ids))
     filtered = [m for m in unique_ids if is_chat_model(m)]
     return {
@@ -389,6 +709,240 @@ def models_endpoint():
         'total': len(unique_ids),
         'excluded': len(unique_ids) - len(filtered),
     }
+
+
+def test_profile_connection(profile):
+    """Actively probe the configured model and protocol with a tiny request. Returns (ok, ms, error)."""
+    model = (profile.get('model') or '').strip()
+    if not model:
+        return False, 0, '未填写模型名称'
+    try:
+        base_url = _validate_base_url(profile.get('base_url'))
+        headers = resolve_auth(profile)
+    except NotImplementedError as exc:
+        return False, 0, str(exc)
+    except ValueError as exc:
+        return False, 0, str(exc)
+
+    headers['Content-Type'] = 'application/json'
+    provider = profile.get('provider') or 'openai'
+    protocol = profile.get('protocol') or 'chat'
+
+    if protocol == 'responses':
+        url = base_url + '/responses'
+        payload = {
+            'model': model,
+            'input': 'Reply with OK.',
+            'max_output_tokens': 32,
+        }
+    else:
+        url = base_url + '/chat/completions'
+        payload = {
+            'model': model,
+            'messages': [{'role': 'user', 'content': 'Reply with OK.'}],
+            'max_tokens': 32,
+        }
+        if provider == 'mimo':
+            payload['thinking'] = {'type': 'disabled'}
+        elif provider == 'deepseek' and 'reasoner' not in model.lower():
+            payload['thinking'] = {'type': 'disabled'}
+
+    t0 = time.monotonic()
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=TEST_TIMEOUT, allow_redirects=False)
+    except requests.Timeout:
+        return False, int((time.monotonic() - t0) * 1000), f'连接超时（>{TEST_TIMEOUT}s）'
+    except requests.RequestException as exc:
+        return False, int((time.monotonic() - t0) * 1000), f'网络请求失败：{exc.__class__.__name__}'
+    ms = int((time.monotonic() - t0) * 1000)
+
+    if not resp.ok:
+        detail = ''
+        try:
+            err_body = resp.json()
+            if isinstance(err_body, dict):
+                e = err_body.get('error')
+                detail = e.get('message', '') if isinstance(e, dict) else str(e or '')
+        except ValueError:
+            detail = resp.text[:160]
+        hint = '（可能不支持 Responses API）' if resp.status_code == 404 and protocol == 'responses' else ''
+        msg = f'HTTP {resp.status_code}{hint}' + (f'：{detail[:180]}' if detail else '')
+        return False, ms, msg
+
+    try:
+        body = resp.json()
+        if protocol == 'responses':
+            if not isinstance(body, dict) or ('output' not in body and 'output_text' not in body and 'id' not in body):
+                return False, ms, 'Responses API 返回格式异常'
+        else:
+            if not isinstance(body, dict) or not body.get('choices'):
+                return False, ms, 'Chat Completions 未返回 choices'
+    except ValueError:
+        return False, ms, '上游响应不是有效 JSON'
+
+    return True, ms, ''
+
+
+def _send_ai_alert_email(subject, body_text):
+    try:
+        m = json.loads(sec_mod.credentials('mail'))
+        msg = EmailMessage()
+        msg['Subject'] = subject
+        msg['From'] = m['sender']
+        msg['To'] = m['recipients'][0]
+        msg.set_content(body_text)
+        sec_mod.send_mail(m, msg)
+        return True
+    except Exception:
+        return False
+
+
+def _record_health_result(item, ok, ms, err_msg, now_ts, notify_email=False):
+    h = item['health']
+    prev_alerted = bool(h.get('alerted', False))
+    h['last_checked'] = int(now_ts)
+    h['ms'] = int(ms)
+    if ok:
+        h['status'] = 'ok'
+        h['error'] = ''
+        h['fail_count'] = 0
+        if prev_alerted:
+            h['alerted'] = False
+            log(f"AI 模型已恢复 · {item['name']} ({ms} ms)")
+            if notify_email:
+                _send_ai_alert_email(
+                    f"[Observe] AI 模型已恢复：{item['name']}",
+                    f"模型配置「{item['name']}」（{item['model']}）连接检测已恢复正常，耗时 {ms} ms。\n",
+                )
+    else:
+        h['status'] = 'error'
+        h['error'] = str(err_msg or '连接失败')[:300]
+        h['fail_count'] = int(h.get('fail_count') or 0) + 1
+        if not prev_alerted:
+            h['alerted'] = True
+            log(f"AI 模型不可用 · {item['name']} · {h['error'][:120]}")
+            if notify_email:
+                _send_ai_alert_email(
+                    f"[Observe] AI 模型不可用告警：{item['name']}",
+                    f"模型配置「{item['name']}」（供应商：{item['provider']}，模型：{item['model']}）检测失败。\n"
+                    f"失败原因：{h['error']}\n请登录 Observe 偏好设置页面核查 API Key、额度或网络连通性。\n",
+                )
+
+
+def run_scheduled_checks(force=False, now_ts=None):
+    """Run scheduled (or forced) AI connection checks. Safe to invoke from worker or tests."""
+    with _check_lock:
+        ts = int(time.time() if now_ts is None else now_ts)
+        cfg = _load_raw_config()
+        mon = cfg['monitor']
+        if not force and not mon.get('enabled'):
+            return []
+
+        if mon.get('scope') == 'all':
+            targets = [p for p in cfg['configs'] if _is_profile_ready(p)]
+        else:
+            active = _find_config(cfg, cfg['active_id'])
+            targets = [active] if _is_profile_ready(active) else []
+
+        if not targets:
+            return []
+
+        due_targets = []
+        slot_to_mark = ''
+        if force:
+            due_targets = targets
+        elif mon.get('schedule_mode') == 'daily_time':
+            tz = sched_mod.resolve_tz(mon.get('timezone') or 'Asia/Shanghai')
+            dt = datetime.fromtimestamp(ts, tz=tz)
+            hm = dt.strftime('%H:%M')
+            slot = dt.strftime('%Y-%m-%d %H:%M')
+            if hm in (mon.get('daily_times') or []) and mon.get('last_slot') != slot:
+                due_targets = targets
+                slot_to_mark = slot
+        else:
+            interval_sec = max(5, int(mon.get('interval_minutes', 60))) * 60
+            for p in targets:
+                if ts - int(p['health'].get('last_checked') or 0) >= interval_sec:
+                    due_targets.append(p)
+
+        if not due_targets:
+            return []
+
+        results = []
+        notify_email = bool(mon.get('notify_email', False))
+        for p in due_targets:
+            ok, ms, err_msg = test_profile_connection(p)
+            _record_health_result(p, ok, ms, err_msg, ts, notify_email=notify_email)
+            results.append({'id': p['id'], 'name': p['name'], 'ok': ok, 'ms': ms, 'error': err_msg})
+
+        if slot_to_mark:
+            mon['last_slot'] = slot_to_mark
+        _save_raw_config(cfg)
+        return results
+
+
+def _monitor_worker(app):
+    while True:
+        time.sleep(30)
+        try:
+            with app.app_context():
+                run_scheduled_checks(force=False)
+        except Exception:
+            pass
+
+
+def test_endpoint():
+    x = f.request.json or {}
+    if x.get('op') == 'run_all':
+        results = run_scheduled_checks(force=True)
+        cfg = _load_raw_config()
+        return {'results': results, 'config': _public_config(cfg)}
+
+    cfg = _load_raw_config()
+    cid = str(x.get('id') or '').strip()
+    saved = _find_config(cfg, cid) if cid else None
+
+    if saved and not any(k in x for k in ('base_url', 'model', 'protocol', 'api_key', 'provider')):
+        # Direct test of a saved profile
+        ok, ms, err_msg = test_profile_connection(saved)
+        ts = int(time.time())
+        _record_health_result(saved, ok, ms, err_msg, ts, notify_email=False)
+        _save_raw_config(cfg)
+        return {
+            'ok': ok,
+            'ms': ms,
+            'error': err_msg,
+            'checked_at': ts,
+            'config': _public_config(cfg),
+        }
+
+    # Ad-hoc form test (before saving)
+    provider = str(x.get('provider') or (saved['provider'] if saved else 'openai')).strip()
+    if provider not in PROVIDERS:
+        return f.jsonify(error='未知的模型供应商'), 400
+    temp = {
+        'provider': provider,
+        'base_url': x.get('base_url') or (saved['base_url'] if saved else PROVIDERS[provider]['base_url']),
+        'model': x.get('model') if 'model' in x else (saved['model'] if saved else ''),
+        'protocol': x.get('protocol') or (saved['protocol'] if saved else PROVIDERS[provider]['default_protocol']),
+        'auth_mode': x.get('auth_mode') or (saved['auth_mode'] if saved else 'api_key'),
+        'api_key': str(x.get('api_key') or '').strip() or (saved['api_key'] if saved else ''),
+    }
+    ok, ms, err_msg = test_profile_connection(temp)
+    ts = int(time.time())
+
+    # If testing an existing saved profile whose connection params match, persist health
+    if saved and not str(x.get('api_key') or '').strip() and (
+        temp['provider'] == saved['provider']
+        and str(temp['base_url']).rstrip('/') == saved['base_url']
+        and str(temp['model']).strip() == saved['model']
+        and temp['protocol'] == saved['protocol']
+    ):
+        _record_health_result(saved, ok, ms, err_msg, ts, notify_email=False)
+        _save_raw_config(cfg)
+        return {'ok': ok, 'ms': ms, 'error': err_msg, 'checked_at': ts, 'config': _public_config(cfg)}
+
+    return {'ok': ok, 'ms': ms, 'error': err_msg, 'checked_at': ts}
 
 
 def build_chat_payload(provider, model, reasoning_effort, system_prompt, user_messages):
@@ -471,6 +1025,8 @@ def build_responses_payload(provider, model, reasoning_effort, system_prompt, us
             if mapped != 'none':
                 reasoning_obj['summary'] = 'auto'
             payload['reasoning'] = reasoning_obj
+    elif provider == 'openai':
+        payload['reasoning'] = {'summary': 'auto'}
 
     return payload
 
@@ -551,7 +1107,6 @@ def extract_json_object(text):
     raw = str(text or '').strip()
     if not raw:
         raise ValueError('模型输出为空')
-    # Strip markdown code fences if present
     fence = re.search(r'```(?:json)?\s*([\s\S]*?)```', raw, re.IGNORECASE)
     if fence:
         raw = fence.group(1).strip()
@@ -629,10 +1184,9 @@ def _scene_prompt_and_context(scene, ctx):
             '{\n'
             '  "mode": "manual" | "timer" | "event",\n'
             '  "minutes": 1..43200 (timer 模式),\n'
-            '  "sub": "订阅ID字符串或空串" (event 模式),\n'
+            '  "sub": 订阅ID或"" (event 模式),\n'
             '  "topic": "如 release / push" (event 模式),\n'
             '  "steps": [\n'
-            '    // 支持的 kind:\n'
             '    // {"kind":"check","node":"节点id","action":"system|load|memory|disk|traffic","field":0}\n'
             '    // {"kind":"python","expr":"含变量x的四则/取模表达式，如 x / 1024"}\n'
             '    // {"kind":"condition","op":"gt|lt|eq|ge|le","limit":数字,"otherwise":-1表示失败结束|0表示正常结束|或目标步骤1-based序号(须>=当前步骤序号+2)}\n'
@@ -667,7 +1221,7 @@ def _scene_prompt_and_context(scene, ctx):
             '  "fields": ["合法字段名..."],\n'
             '  "clients": [应用ID整数...],\n'
             '  "rpm": 1..600 整数,\n'
-            '  "active": false (默认不立即发布，除非用户明确要求发布),\n'
+            '  "active": false,\n'
             '  "options": {"aliases": {"原字段":"英文别名"}, "anonymous": false, "ids": ["公开资源ID"]}\n'
             '}'
         )
@@ -710,13 +1264,13 @@ def _scene_prompt_and_context(scene, ctx):
             '{\n'
             '  "enabled": true,\n'
             '  "primary": "ecs" | "nas" | "s3",\n'
-            '  "mode": "stage"(主存离线时暂存) | "fallback"(切换备用) | "reject"(拒绝),\n'
-            '  "replica": "" | "ecs" | "nas" | "s3" (不能与 primary 相同),\n'
-            '  "fallback": "ecs" | "nas" | "s3" (mode 为 fallback 时不能与 primary 相同),\n'
-            '  "quota": 配额MiB整数(1..2048),\n'
-            '  "stage": 暂存上限MiB整数(0..512),\n'
-            '  "days": 保留天数整数(0表示长期，0..3650),\n'
-            '  "cache": 热缓存分钟数整数(0..1440)\n'
+            '  "mode": "stage" | "fallback" | "reject",\n'
+            '  "replica": "" | "ecs" | "nas" | "s3",\n'
+            '  "fallback": "ecs" | "nas" | "s3",\n'
+            '  "quota": 配额MiB整数(1..1048576),\n'
+            '  "stage": 暂存上限MiB整数(1..65536),\n'
+            '  "days": 保留天数整数(0..3650),\n'
+            '  "cache": 0..65536 整数\n'
             '}'
         )
 
@@ -744,12 +1298,8 @@ def _scene_prompt_and_context(scene, ctx):
             '你是 Observe 运维平台的「部署 .env 配置文件」生成助手。\n'
             '请严格输出 JSON 对象：{"summary": "一句话说明", "draft": {"entries": [{"key": "OBSERVE_...", "value": "...", "comment": "简短中文注释"}]}}。\n'
             '规则：\n'
-            '1. 仅使用合法的 Observe 环境变量（如 OBSERVE_PROFILE(minimal/standard/custom)、OBSERVE_ACCESS(local/private/ip/domain/external)、'
-            'OBSERVE_PUBLIC_ORIGIN、OBSERVE_TLS_MODE(auto/existing)、OBSERVE_ACME_EMAIL、OBSERVE_SSH_TARGETS、OBSERVE_DDNS_RECORDS、OBSERVE_LINKS、OBSERVE_PING_TARGETS、OBSERVE_NAS_SSH_TARGET、OBSERVE_NAS_STORE_ROOT 等）。\n'
-            '2. OBSERVE_SSH_TARGETS / OBSERVE_DDNS_RECORDS / OBSERVE_LINKS 的 value 必须是严格合法的单行紧凑 JSON 字符串，例如：\n'
-            '   OBSERVE_SSH_TARGETS={"edge":"monitor@edge.example.org"}\n'
-            '   OBSERVE_DDNS_RECORDS={"edge":{"app.example.org":["应用","https",443]}}\n'
-            '   OBSERVE_LINKS={"uplink":["ecs","本机出口"]}\n'
+            '1. 仅使用合法的 Observe 环境变量。\n'
+            '2. OBSERVE_SSH_TARGETS / OBSERVE_DDNS_RECORDS / OBSERVE_LINKS 的 value 必须是严格合法的单行紧凑 JSON 字符串。\n'
             '3. 不包含换行符或引号包裹的非法格式。'
         )
 
@@ -855,7 +1405,6 @@ def validate_scene_draft(scene, raw_draft, ctx):
         if not steps:
             raise ValueError('AI 未能生成有效的工作流步骤')
 
-        # Fix out-of-range condition jumps
         for idx, st in enumerate(steps):
             if st['kind'] == 'condition':
                 ow = st['otherwise']
@@ -879,7 +1428,7 @@ def validate_scene_draft(scene, raw_draft, ctx):
             sub_id = str(sub or '').strip()
             if sub_id not in valid_subs:
                 if valid_subs:
-                    sub = sorted(valid_subs)[0]
+                    sub = next(iter(valid_subs))
                 else:
                     mode = 'manual'
                     sub = ''
@@ -913,21 +1462,11 @@ def validate_scene_draft(scene, raw_draft, ctx):
         active = bool(raw_draft.get('active', False))
 
         opts_in = raw_draft.get('options') if isinstance(raw_draft.get('options'), dict) else {}
-        raw_aliases = opts_in.get('aliases') if isinstance(opts_in.get('aliases'), dict) else {}
         aliases = {}
-        candidates = {}
         used_names = set()
         for k in fields:
-            al = raw_aliases.get(k)
-            if isinstance(al, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,47}', al) and al != k:
-                candidates[k] = al
-            else:
-                used_names.add(k)
-        for k in fields:
-            al = candidates.get(k)
-            if not al:
-                continue
-            if al not in used_names:
+            al = (opts_in.get('aliases') or {}).get(k)
+            if isinstance(al, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,47}', al) and al not in used_names:
                 aliases[k] = al
                 used_names.add(al)
             else:
@@ -984,17 +1523,11 @@ def validate_scene_draft(scene, raw_draft, ctx):
         cols = []
         seen = set()
         for c in (raw_draft.get('cols') or []):
-            if not isinstance(c, dict) or len(cols) >= 32:
+            if not isinstance(c, dict):
                 continue
             cname = re.sub(r'[^a-z0-9_]', '_', str(c.get('name') or '').lower()).strip('_')[:40]
-            if not cname:
-                continue
-            if not cname[0].isalpha():
-                cname = ('c_' + cname)[:40]
-            if cname in ('id', 'created'):
-                continue
             ctype = c.get('type') if c.get('type') in ('text', 'number', 'bool') else 'text'
-            if cname not in seen:
+            if cname and cname not in seen:
                 seen.add(cname)
                 cols.append({'name': cname, 'type': ctype})
         if not cols:
@@ -1007,23 +1540,13 @@ def validate_scene_draft(scene, raw_draft, ctx):
         mode = raw_draft.get('mode') if raw_draft.get('mode') in ('stage', 'fallback', 'reject') else 'stage'
         replica = raw_draft.get('replica') if raw_draft.get('replica') in stores and raw_draft.get('replica') != primary else ''
         fallback = raw_draft.get('fallback') if raw_draft.get('fallback') in stores else ('ecs' if primary != 'ecs' else 'nas')
-        if mode == 'fallback' and fallback == primary:
-            fallback = 'ecs' if primary != 'ecs' else 'nas'
-            warnings.append(f'备用存储不能与主存储相同，已自动调整备用存储为 {fallback}。')
-        quota = _clamp_int(raw_draft.get('quota'), 1, 2048, 256)
-        stage = _clamp_int(raw_draft.get('stage'), 0, 512, 64)
+        quota = _clamp_int(raw_draft.get('quota'), 1, 1048576, 256)
+        stage = _clamp_int(raw_draft.get('stage'), 1, 65536, 64)
         days = _clamp_int(raw_draft.get('days'), 0, 3650, 0)
-        cache = _clamp_int(raw_draft.get('cache'), 0, 1440, 0)
+        cache = _clamp_int(raw_draft.get('cache'), 0, 65536, 0)
         enabled = bool(raw_draft.get('enabled', True))
         if days > 0:
             warnings.append(f'已设置文件保留 {days} 天，新上传文件到期后将被自动清理。')
-        if 's3' in (primary, replica, fallback):
-            try:
-                has_s3 = bool(biz_mod.q('select 1 from cloud').fetchone())
-            except Exception:
-                has_s3 = False
-            if not has_s3:
-                warnings.append('草稿使用了 Amazon S3，请先在页面上方配置并保存 S3 凭据后再保存此策略。')
         return {
             'primary': primary,
             'mode': mode,
@@ -1104,19 +1627,23 @@ def generate_endpoint():
     prompt = str(x.get('prompt') or '').strip()
     ctx = x.get('context') if isinstance(x.get('context'), dict) else {}
     history = x.get('history') if isinstance(x.get('history'), list) else []
+    config_id = str(x.get('config_id') or '').strip()
 
     if not prompt or len(prompt) > 4000:
         return f.jsonify(error='请输入 1–4000 字的配置需求描述'), 400
 
     cfg = _load_raw_config()
-    provider = cfg['active_provider']
-    profile = cfg['profiles'][provider]
+    profile = _find_config(cfg, config_id) if config_id else _find_config(cfg, cfg['active_id'])
+    if not profile:
+        return f.jsonify(error='请先在偏好设置中创建并启用模型配置'), 400
+
+    provider = profile['provider']
     model = (profile.get('model') or '').strip()
     protocol = profile.get('protocol') or 'chat'
     reasoning_effort = profile.get('reasoning_effort') or 'default'
 
     if not model:
-        return f.jsonify(error='请先在偏好设置中选择或填写模型名称'), 400
+        return f.jsonify(error='请先为当前模型配置填写模型名称'), 400
 
     try:
         base_url = _validate_base_url(profile.get('base_url'))
@@ -1185,6 +1712,8 @@ def generate_endpoint():
         'reasoning': reasoning,
         'usage': usage,
         'meta': {
+            'config_id': profile['id'],
+            'config_name': profile['name'],
             'provider': provider,
             'protocol': protocol,
             'model': model,

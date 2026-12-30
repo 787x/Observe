@@ -13,7 +13,19 @@ export interface AiProviderMeta {
   docs_note: string
 }
 
-export interface AiProfilePublic {
+export interface AiHealthState {
+  status: 'unknown' | 'ok' | 'error'
+  last_checked: number
+  ms: number
+  error: string
+  fail_count: number
+  alerted: boolean
+}
+
+export interface AiSavedConfig {
+  id: string
+  name: string
+  provider: string
   base_url: string
   model: string
   protocol: 'chat' | 'responses'
@@ -21,6 +33,8 @@ export interface AiProfilePublic {
   auth_mode: 'api_key' | 'chatgpt_oauth'
   has_key: boolean
   key_mask: string
+  ready: boolean
+  health: AiHealthState
   oauth_reservation?: {
     provider: string
     status: string
@@ -29,11 +43,26 @@ export interface AiProfilePublic {
   }
 }
 
+export interface AiMonitorConfig {
+  enabled: boolean
+  schedule_mode: 'interval' | 'daily_time'
+  interval_minutes: number
+  daily_times: string[]
+  timezone: string
+  last_slot?: string
+  scope: 'active' | 'all'
+  notify_home: boolean
+  notify_email: boolean
+}
+
 export interface AiConfigState {
-  active_provider: string
+  version: number
+  active_id: string
   ready: boolean
-  profiles: Record<string, AiProfilePublic>
+  configs: AiSavedConfig[]
+  monitor: AiMonitorConfig
   providers: Record<string, AiProviderMeta>
+  saved_id?: string
 }
 
 export interface AiGenerateResult {
@@ -43,6 +72,8 @@ export interface AiGenerateResult {
   reasoning: string
   usage: Record<string, any>
   meta: {
+    config_id?: string
+    config_name?: string
     provider: string
     protocol: string
     model: string

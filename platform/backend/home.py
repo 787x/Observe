@@ -3,7 +3,7 @@ import observe_config as cfg_env
 import flask as f, json, time, re, subprocess
 from pathlib import Path
 from datetime import datetime, timezone
-import business, events, execution as ex
+import business, events, execution as ex, ai_assist
 
 MODULES = ('banner', 'todo', 'infra', 'platform', 'shortcuts', 'nav', 'activity')
 VALID_PAGES = (
@@ -128,6 +128,7 @@ def summary(p):
    bypass=bool(ex.q('select bypass from flow_settings').fetchone()[0]),
   ),
   mcp=dict(total=mcp_total, enabled=mcp_enabled, calls_24h=mcp_calls, errors_24h=mcp_errors),
+  ai=ai_assist.health_summary(),
   cert=cert_info(),
   search_index=search_index,
  )

@@ -217,7 +217,7 @@ def sensitive():
  if r.path == '/api/action' and op in ('logout', 'layout'): return
  if r.path == '/api/home' and op in ('save_views', 'save_shortcuts'): return
  if r.path == '/api/prefs' and op in ('save', 'reset', 'export', 'import'): return
- if r.path in ('/api/ai/generate', '/api/ai/models'): return
+ if r.path in ('/api/ai/generate', '/api/ai/models', '/api/ai/test'): return
  if policy(zone())['step'] or r.path == '/api/security' or op == 'enroll':
   if int(get('recent' + f.g.sid) or 0) < time.time() - 300:
    f.abort(428)

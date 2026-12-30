@@ -148,6 +148,14 @@ const todos=computed(()=>{
    if(now-p.received>900&&!silentHb)items.push({level:'amber',title:`心跳超时：${p.site}`,detail:`上次收到 ${fmt(p.received)}`,hash:'#notifications'})
   }
   if(h.cert&&h.cert.days_left<3)items.push({level:h.cert.days_left<1?'red':'amber',title:'HTTPS 证书临近到期',detail:`剩余 ${h.cert.days_left} 天`,hash:'#ddns'})
+  for(const bad of h.ai?.unhealthy||[]){
+   items.push({
+    level:bad.is_active?'red':'amber',
+    title:`AI 模型不可用：${bad.name}`,
+    detail:`${bad.model||'未指定模型'} · ${bad.error}${bad.last_checked?' · '+fmt(bad.last_checked):''}`,
+    hash:'#prefs'
+   })
+  }
  }
  return items
 })

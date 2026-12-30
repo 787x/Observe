@@ -30,6 +30,7 @@ const history = ref<{ role: 'user' | 'assistant'; content: string }[]>([])
 const applied = ref(false)
 const copiedReasoning = ref(false)
 const lastPrompt = ref('')
+const selectedConfigId = ref('')
 
 const meta = computed(() => SCENE_META[props.scene] || {
   title: '配置',
@@ -37,19 +38,20 @@ const meta = computed(() => SCENE_META[props.scene] || {
   examples: [],
 })
 
-const ready = computed(() => !!aiConfigCache.value?.ready)
-const activeInfo = computed(() => {
-  const c = aiConfigCache.value
-  if (!c) return ''
-  const p = c.profiles[c.active_provider]
-  const pname = c.providers[c.active_provider]?.label || c.active_provider
-  if (!p || !p.model) return `${pname}（未选择模型）`
-  const proto = p.protocol === 'responses' ? 'Responses' : 'Chat'
-  return `${pname} · ${p.model} · ${proto}`
+const savedConfigs = computed(() => aiConfigCache.value?.configs || [])
+const currentConfig = computed(() => {
+  const list = savedConfigs.value
+  if (!list.length) return null
+  return list.find(c => c.id === selectedConfigId.value)
+    || list.find(c => c.id === aiConfigCache.value?.active_id)
+    || list[0]
 })
+const ready = computed(() => !!currentConfig.value?.ready)
 
 onMounted(() => {
-  fetchAiConfig().catch(() => {})
+  fetchAiConfig().then(c => {
+    if (!selectedConfigId.value && c?.active_id) selectedConfigId.value = c.active_id
+  }).catch(() => {})
 })
 
 async function generate(overridePrompt?: string) {
@@ -66,6 +68,7 @@ async function generate(overridePrompt?: string) {
       prompt: text,
       context: props.context || {},
       history: history.value,
+      config_id: currentConfig.value?.id || undefined,
     })
     result.value = res
     history.value = [
@@ -158,8 +161,22 @@ const previewText = computed(() => {
     <div v-if="mode === 'ai' || standalone" class="ai-panel">
       <div class="ai-panel-head">
         <span class="ai-badge"><Sparkles :size="13" /> AI 智能配置 · {{ meta.title }}</span>
-        <span class="ai-model-tag" v-if="ready">{{ activeInfo }}</span>
+        <div v-if="savedConfigs.length" class="ai-cfg-picker">
+          <select
+            :value="currentConfig?.id || ''"
+            @change="selectedConfigId = ($event.target as HTMLSelectElement).value"
+            aria-label="选择模型配置"
+          >
+            <option v-for="c in savedConfigs" :key="c.id" :value="c.id">
+              {{ c.name }}（{{ c.model || '未选模型' }} · {{ c.protocol === 'responses' ? 'Responses' : 'Chat' }}）{{ c.health?.status === 'error' ? ' [异常]' : '' }}
+            </option>
+          </select>
+        </div>
         <a v-else href="#prefs" class="ai-setup-link">尚未配置模型，前往偏好设置配置 →</a>
+      </div>
+      <div v-if="currentConfig?.health?.status === 'error'" class="ai-err" role="alert">
+        <AlertTriangle :size="14" />
+        <span>当前所选模型「{{ currentConfig.name }}」最近一次检测不可用（{{ currentConfig.health.error || '连接失败' }}），可切换其他配置或 <a href="#prefs">前往偏好设置检查</a>。</span>
       </div>
 
       <div class="ai-input-row">
@@ -281,7 +298,7 @@ const previewText = computed(() => {
 .ai-panel{border:1px solid color-mix(in srgb,var(--blue) 35%,var(--line));border-radius:12px;padding:12px 14px;background:var(--surface);display:flex;flex-direction:column;gap:10px}
 .ai-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ai-badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--blue)}
-.ai-model-tag{font-size:12px;opacity:.75}
+.ai-cfg-picker select{font-size:12px;padding:3px 8px;border-radius:7px;border:1px solid var(--line);background:var(--surface2,var(--surface));color:var(--text);max-width:300px}
 .ai-setup-link{font-size:12px;color:var(--blue);text-decoration:underline}
 .ai-input-row{display:flex;flex-direction:column;gap:8px}
 .ai-input-row textarea{width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--surface2,var(--surface));color:var(--text);font:inherit;font-size:13px;resize:vertical;min-height:54px}
