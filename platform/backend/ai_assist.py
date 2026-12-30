@@ -20,6 +20,7 @@ import mcp_gateway as mcp_mod
 import execution as ex_mod
 import flows as flows_mod
 import events as events_mod
+import business as biz_mod
 
 CONFIG_KEY = 'ai_config'
 REQUEST_TIMEOUT = 90
@@ -711,11 +712,11 @@ def _scene_prompt_and_context(scene, ctx):
             '  "primary": "ecs" | "nas" | "s3",\n'
             '  "mode": "stage"(主存离线时暂存) | "fallback"(切换备用) | "reject"(拒绝),\n'
             '  "replica": "" | "ecs" | "nas" | "s3" (不能与 primary 相同),\n'
-            '  "fallback": "ecs" | "nas" | "s3",\n'
-            '  "quota": 配额MiB整数(1..1048576),\n'
-            '  "stage": 暂存上限MiB整数(1..65536),\n'
+            '  "fallback": "ecs" | "nas" | "s3" (mode 为 fallback 时不能与 primary 相同),\n'
+            '  "quota": 配额MiB整数(1..2048),\n'
+            '  "stage": 暂存上限MiB整数(0..512),\n'
             '  "days": 保留天数整数(0表示长期，0..3650),\n'
-            '  "cache": 0..65536 整数\n'
+            '  "cache": 热缓存分钟数整数(0..1440)\n'
             '}'
         )
 
@@ -1006,13 +1007,23 @@ def validate_scene_draft(scene, raw_draft, ctx):
         mode = raw_draft.get('mode') if raw_draft.get('mode') in ('stage', 'fallback', 'reject') else 'stage'
         replica = raw_draft.get('replica') if raw_draft.get('replica') in stores and raw_draft.get('replica') != primary else ''
         fallback = raw_draft.get('fallback') if raw_draft.get('fallback') in stores else ('ecs' if primary != 'ecs' else 'nas')
-        quota = _clamp_int(raw_draft.get('quota'), 1, 1048576, 256)
-        stage = _clamp_int(raw_draft.get('stage'), 1, 65536, 64)
+        if mode == 'fallback' and fallback == primary:
+            fallback = 'ecs' if primary != 'ecs' else 'nas'
+            warnings.append(f'备用存储不能与主存储相同，已自动调整备用存储为 {fallback}。')
+        quota = _clamp_int(raw_draft.get('quota'), 1, 2048, 256)
+        stage = _clamp_int(raw_draft.get('stage'), 0, 512, 64)
         days = _clamp_int(raw_draft.get('days'), 0, 3650, 0)
-        cache = _clamp_int(raw_draft.get('cache'), 0, 65536, 0)
+        cache = _clamp_int(raw_draft.get('cache'), 0, 1440, 0)
         enabled = bool(raw_draft.get('enabled', True))
         if days > 0:
             warnings.append(f'已设置文件保留 {days} 天，新上传文件到期后将被自动清理。')
+        if 's3' in (primary, replica, fallback):
+            try:
+                has_s3 = bool(biz_mod.q('select 1 from cloud').fetchone())
+            except Exception:
+                has_s3 = False
+            if not has_s3:
+                warnings.append('草稿使用了 Amazon S3，请先在页面上方配置并保存 S3 凭据后再保存此策略。')
         return {
             'primary': primary,
             'mode': mode,

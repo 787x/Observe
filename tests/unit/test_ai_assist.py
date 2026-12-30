@@ -275,10 +275,22 @@ if __name__ == '__main__':
             assert r_tbl.status_code == 200
 
             bkt_draft, bkt_warn = ai_assist.validate_scene_draft('business_bucket', {
-                'primary': 'nas', 'mode': 'stage', 'replica': 'nas', 'quota': 512, 'stage': 64, 'days': 30, 'enabled': True,
+                'primary': 'nas', 'mode': 'fallback', 'replica': 'nas', 'fallback': 'nas',
+                'quota': 4096, 'stage': 1024, 'cache': 9999, 'days': 30, 'enabled': True,
             }, {'p': 1})
-            assert bkt_draft['replica'] == '' and bkt_draft['days'] == 30
+            assert bkt_draft['replica'] == '' and bkt_draft['fallback'] == 'ecs'
+            assert bkt_draft['quota'] == 2048 and bkt_draft['stage'] == 512 and bkt_draft['cache'] == 1440
+            assert bkt_draft['days'] == 30
             assert any('30 天' in w for w in bkt_warn)
+            assert any('备用存储' in w for w in bkt_warn)
+            # Verify generated bucket draft is accepted by actual /api/business bucket endpoint
+            r_bkt = c.post('/api/business', json=dict(op='bucket', p=1, c=1, **bkt_draft), headers=h)
+            assert r_bkt.status_code == 200
+
+            _, s3_warn = ai_assist.validate_scene_draft('business_bucket', {
+                'primary': 's3', 'mode': 'stage', 'quota': 256, 'stage': 64, 'days': 0, 'enabled': True,
+            }, {'p': 1})
+            assert any('S3' in w for w in s3_warn)
 
             job_draft, job_warn = ai_assist.validate_scene_draft('execution_job', {
                 'nodes': ['ecs', 'ghost'], 'action': 'load', 'samples': 5, 'gap': 10, 'timeout': 30, 'parallel': 2, 'retries': 1,
