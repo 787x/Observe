@@ -20,6 +20,7 @@
 | 执行中心 | [执行中心](guides/execution-center.md) | 本机、SSH 与受管 Agent 节点只读巡检、并发与重试控制 |
 | 工作流 | [工作流手册](guides/workflows.md) | 编排检查/计算/HTTP/审批/通知步骤、定时与 Webhook/API 幂等触发 |
 | MCP 网关 | [MCP 工具平台](guides/mcp.md) | Streamable HTTP MCP 网关、细粒度工具白名单与调用审计 |
+| AI 智能配置 | [AI 智能配置](guides/ai-assist.md) | 自然语言生成可视化可勾选配置、OpenAI/DeepSeek/MiMo 适配、多配置管理与定时巡检告警 |
 
 ## 架构、安全与开发测试（`docs/architecture/`）
 

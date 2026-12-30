@@ -10,6 +10,7 @@
 - **API、可视化数据表与文件存储**：支持 API Key、OAuth 2.0、设备令牌、HMAC 签名与临时链接认证；提供自定义只读接口、可视化业务表及本地/NAS/S3 文件存储。
 - **事件中心、执行中心与工作流**：支持 GitHub Webhook 验签订阅、HTTPS 心跳上报、受限只读巡检任务（本机 / SSH / 远端 Agent）以及支持人工审批、条件分支与幂等触发的可视化工作流。
 - **MCP 工具网关**：内置无状态 Streamable HTTP MCP 网关（JSON-RPC 2.0），支持按应用粒度的工具白名单、限流与调用审计。
+- **AI 智能配置**：支持 OpenAI 兼容（Chat Completions & Responses API）、DeepSeek 与 Xiaomi MiMo 预设适配，在 9 大配置场景中通过自然语言生成可视化可勾选配置草稿，支持展开模型推理过程、多模型配置管理、红/绿连接测试与双模式定时巡检告警。
 - **一键幂等部署与回滚**：提供 `deploy/install.sh`，支持单机最小化/标准/自定义组件安装、版本化升级、健康检查失败自动恢复及一键回滚。
 
 ## 界面预览
@@ -113,7 +114,7 @@ observe/
 
 - [文档总索引](docs/README.md)
 - **安装与运维**：[安装、升级与恢复](docs/deployment/deployment.md) · [应用配置](docs/deployment/configuration.md) · [运维手册](docs/deployment/operations.md)
-- **功能指南**：[SSH 设备管理](docs/guides/devices.md) · [开关机与告警静默](docs/guides/power-schedule.md) · [接口与业务数据](docs/guides/api-storage.md) · [事件、通知和心跳](docs/guides/events.md) · [执行中心](docs/guides/execution-center.md) · [工作流手册](docs/guides/workflows.md) · [MCP 工具平台](docs/guides/mcp.md)
+- **功能指南**：[SSH 设备管理](docs/guides/devices.md) · [开关机与告警静默](docs/guides/power-schedule.md) · [接口与业务数据](docs/guides/api-storage.md) · [事件、通知和心跳](docs/guides/events.md) · [执行中心](docs/guides/execution-center.md) · [工作流手册](docs/guides/workflows.md) · [MCP 工具平台](docs/guides/mcp.md) · [AI 智能配置](docs/guides/ai-assist.md)
 - **架构与测试**：[安全模型与权限边界](docs/architecture/security.md) · [本地开发与测试指南](docs/architecture/testing.md)
 
 ## 本地开发与测试
