@@ -105,7 +105,9 @@ jobs:
       - name: Python Ruff check (high-confidence errors)
         run: |
           pip install --quiet ruff
-          ruff check --select E9,F63,F7,F82 observe_config.py collector platform/backend helpers deploy tests
+          # platform/backend/*.py injects shared helpers dynamically via globals().update(...)
+          ruff check --select E9,F63,F7,F82 --per-file-ignores "platform/backend/*.py:F821" \
+            observe_config.py collector platform/backend helpers deploy tests
 
       - name: Shell POSIX syntax and ShellCheck
         run: |

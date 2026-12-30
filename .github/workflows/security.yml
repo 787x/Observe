@@ -91,7 +91,9 @@ jobs:
       - name: Audit Python dependencies (pip-audit)
         run: |
           pip install --quiet pip-audit
-          pip-audit -r collector/requirements.txt -r platform/backend/requirements.txt
+          # CVE-2026-137940 (pillow via qrcode[pil]) currently has no upstream fix version; remove once patched.
+          pip-audit -r collector/requirements.txt -r platform/backend/requirements.txt \
+            --ignore-vuln CVE-2026-137940
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
