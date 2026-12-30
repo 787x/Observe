@@ -2,19 +2,6 @@
   "errors": [],
   "generated_at": "2026-12-30T06:58:48Z",
   "metrics": {
-    ".\\observe_config.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 44,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
     "_totals": {
       "CONFIDENCE.HIGH": 42,
       "CONFIDENCE.LOW": 34,
@@ -28,7 +15,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "collector\\ddns.py": {
+    "collector/ddns.py": {
       "CONFIDENCE.HIGH": 4,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -41,7 +28,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "collector\\fleet.py": {
+    "collector/fleet.py": {
       "CONFIDENCE.HIGH": 7,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 1,
@@ -54,7 +41,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "collector\\mail.py": {
+    "collector/mail.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -67,7 +54,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "collector\\observe.py": {
+    "collector/observe.py": {
       "CONFIDENCE.HIGH": 12,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -80,7 +67,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "collector\\schedule.py": {
+    "collector/schedule.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -93,7 +80,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "deploy\\install.py": {
+    "deploy/install.py": {
       "CONFIDENCE.HIGH": 5,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 1,
@@ -106,7 +93,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "helpers\\nas-store\\nas_store.py": {
+    "helpers/nas-store/nas_store.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -119,7 +106,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "helpers\\numeric\\numeric.py": {
+    "helpers/numeric/numeric.py": {
       "CONFIDENCE.HIGH": 1,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -132,7 +119,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "helpers\\runner\\agent.py": {
+    "helpers/runner/agent.py": {
       "CONFIDENCE.HIGH": 2,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -145,7 +132,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "helpers\\svcctl\\svcctl.py": {
+    "helpers/svcctl/svcctl.py": {
       "CONFIDENCE.HIGH": 2,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 2,
@@ -158,7 +145,20 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\access.py": {
+    "observe_config.py": {
+      "CONFIDENCE.HIGH": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "SEVERITY.HIGH": 0,
+      "SEVERITY.LOW": 0,
+      "SEVERITY.MEDIUM": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "loc": 44,
+      "nosec": 0,
+      "skipped_tests": 0
+    },
+    "platform/backend/access.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 1,
@@ -171,7 +171,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\ai_assist.py": {
+    "platform/backend/ai_assist.py": {
       "CONFIDENCE.HIGH": 1,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -184,7 +184,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\business.py": {
+    "platform/backend/business.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 2,
       "CONFIDENCE.MEDIUM": 0,
@@ -197,7 +197,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\endpoints.py": {
+    "platform/backend/endpoints.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -210,7 +210,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\events.py": {
+    "platform/backend/events.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 1,
       "CONFIDENCE.MEDIUM": 0,
@@ -223,7 +223,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\execution.py": {
+    "platform/backend/execution.py": {
       "CONFIDENCE.HIGH": 2,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -236,7 +236,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\extensions.py": {
+    "platform/backend/extensions.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -249,7 +249,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\flows.py": {
+    "platform/backend/flows.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -262,7 +262,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\home.py": {
+    "platform/backend/home.py": {
       "CONFIDENCE.HIGH": 3,
       "CONFIDENCE.LOW": 29,
       "CONFIDENCE.MEDIUM": 0,
@@ -275,7 +275,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\link_history.py": {
+    "platform/backend/link_history.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -288,7 +288,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\mcp_gateway.py": {
+    "platform/backend/mcp_gateway.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -301,7 +301,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\objects.py": {
+    "platform/backend/objects.py": {
       "CONFIDENCE.HIGH": 3,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -314,7 +314,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\passkey.py": {
+    "platform/backend/passkey.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -327,7 +327,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\renew-alert.py": {
+    "platform/backend/renew-alert.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -340,7 +340,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\repository.py": {
+    "platform/backend/repository.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 1,
@@ -353,7 +353,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\runtime.py": {
+    "platform/backend/runtime.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -366,7 +366,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\security.py": {
+    "platform/backend/security.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -379,7 +379,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\server.py": {
+    "platform/backend/server.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 2,
       "CONFIDENCE.MEDIUM": 0,
@@ -392,7 +392,7 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "platform/backend\\services.py": {
+    "platform/backend/services.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
       "CONFIDENCE.MEDIUM": 0,
@@ -411,7 +411,7 @@
       "code": "101    with connect() as c:\n102     for table in ('samples','state','events','traffic'):c.execute('delete from '+table+' where k=?',(k,))\n103     c.execute('delete from devices where id=?',(k,))\n",
       "col_offset": 66,
       "end_col_offset": 80,
-      "filename": "collector\\fleet.py",
+      "filename": "collector/fleet.py",
       "issue_confidence": "MEDIUM",
       "issue_cwe": {
         "id": 89,
@@ -431,7 +431,7 @@
       "code": "239             with socket.socket() as sock:\n240                 sock.bind(('0.0.0.0',port))\n241     if state['mode'] in ('domain','ip','private') and shutil.which('nginx'):\n",
       "col_offset": 27,
       "end_col_offset": 36,
-      "filename": "deploy\\install.py",
+      "filename": "deploy/install.py",
       "issue_confidence": "MEDIUM",
       "issue_cwe": {
         "id": 605,
@@ -451,7 +451,7 @@
       "code": "381             entry=json.loads((SRC/'platform/frontend/package-lock.json').read_text())['packages']['node_modules/tweetnacl']\n382             with urllib.request.urlopen(entry['resolved'],timeout=45) as res:\n383                 blob=res.read()\n",
       "col_offset": 17,
       "end_col_offset": 69,
-      "filename": "deploy\\install.py",
+      "filename": "deploy/install.py",
       "issue_confidence": "HIGH",
       "issue_cwe": {
         "id": 22,
@@ -471,7 +471,7 @@
       "code": "22   scope={'__builtins__':FUNCTIONS,'x':float(req['x'])}\n23   exec(validate(req['source']),scope)\n24   v=scope['result']\n",
       "col_offset": 2,
       "end_col_offset": 37,
-      "filename": "helpers\\numeric\\numeric.py",
+      "filename": "helpers/numeric/numeric.py",
       "issue_confidence": "HIGH",
       "issue_cwe": {
         "id": 78,
@@ -491,7 +491,7 @@
       "code": "241                 PUBLIC_IP and add(f'https://{PUBLIC_IP}', '\u516c\u7f51 HTTPS', 'public')\n242         elif addr in ('0.0.0.0', '::', '*'):\n243             if port == 443:\n",
       "col_offset": 22,
       "end_col_offset": 31,
-      "filename": "helpers\\svcctl\\svcctl.py",
+      "filename": "helpers/svcctl/svcctl.py",
       "issue_confidence": "MEDIUM",
       "issue_cwe": {
         "id": 605,
@@ -511,7 +511,7 @@
       "code": "368             hp = b.get('HostPort')\n369             hi = b.get('HostIp') or '0.0.0.0'\n370             if hp and str(hp).isdigit():\n",
       "col_offset": 36,
       "end_col_offset": 45,
-      "filename": "helpers\\svcctl\\svcctl.py",
+      "filename": "helpers/svcctl/svcctl.py",
       "issue_confidence": "MEDIUM",
       "issue_cwe": {
         "id": 605,
@@ -531,7 +531,7 @@
       "code": "21  try:\n22   if any(c.execute('select 1 from '+table+' limit 1').fetchone() for table in ('tableset','records')):raise ValueError('Destination is not empty')\n23   for line in source:\n",
       "col_offset": 19,
       "end_col_offset": 35,
-      "filename": "platform/backend\\repository.py",
+      "filename": "platform/backend/repository.py",
       "issue_confidence": "MEDIUM",
       "issue_cwe": {
         "id": 89,
