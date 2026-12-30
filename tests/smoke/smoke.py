@@ -5,10 +5,12 @@ from playwright.sync_api import sync_playwright
 import uuid
 pw=smoke.password()
 channel=os.environ.get('OBSERVE_SMOKE_BROWSER_CHANNEL','msedge' if sys.platform=='win32' else '')
+page_errors=[]
 with sync_playwright() as p:
  b=p.chromium.launch(**({'channel':channel} if channel else {}))
  q=b.new_page(viewport={'width':375,'height':812})
- q.set_default_timeout(5000);q.on('pageerror',lambda e:print(str(e)[:120]))
+ q.set_default_timeout(5000)
+ q.on('pageerror',lambda e:page_errors.append(str(e)))
  q.goto(smoke.private()+'/')
  q.locator('.login [type=password]').fill(pw)
  q.locator('.login button').click()
@@ -18,6 +20,10 @@ with sync_playwright() as p:
  before=q.locator('html').get_attribute('data-theme')
  q.locator('#themeBtn').click()
  assert q.locator('html').get_attribute('data-theme')!=before
+ for route in ('#home','#dashboard','#services','#api','#business','#notifications','#execution','#workflows','#mcp','#security','#prefs'):
+  q.goto(smoke.private()+'/'+route)
+  q.wait_for_selector('.platform')
+  q.wait_for_timeout(150)
  q.locator('nav a[href="#projects"]').click()
  q.wait_for_selector('.platform select')
  statuses=q.evaluate("""async name=>{
@@ -31,7 +37,8 @@ with sync_playwright() as p:
  await post('remove',i);await post('drop',id);await post('logout');result.push((await fetch('/api/dashboard',{headers:{'X-Session':sessionStorage.sid}})).status);return result
  }""",'test-'+uuid.uuid4().hex[:8])
  assert statuses==[200,403,401,401],statuses
- print('project access, isolation, revoke, logout PASS')
+ assert not page_errors, f'Unhandled browser page errors: {page_errors}'
+ print('routes, project access, isolation, revoke, logout PASS')
  b.close()
 
 

@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -44,7 +44,7 @@ jobs:
         language: ['python', 'javascript-typescript']
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
@@ -61,30 +61,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - name: Run Bandit (fail on High severity)
+      - name: Run Bandit (block High and any new Medium+ issues)
         run: |
           pip install --quiet bandit
-          echo "=== Advisory summary (Medium+ severity) ==="
-          bandit -r observe_config.py collector platform/backend helpers deploy -ll -ii || true
-          echo "=== Blocking check (High severity, Medium+ confidence) ==="
+          echo "=== Blocking check: High severity (Medium+ confidence) ==="
           bandit -r observe_config.py collector platform/backend helpers deploy -lll -ii
+          echo "=== Blocking check: New Medium+ severity (Medium+ confidence) against baseline ==="
+          bandit -r observe_config.py collector platform/backend helpers deploy -ll -ii -b .bandit-baseline.json
 
   dependency-audit:
     name: Dependency Vulnerability Audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -96,7 +96,7 @@ jobs:
             --ignore-vuln CVE-2026-137940
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 

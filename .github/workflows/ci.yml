@@ -15,8 +15,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  frontend-build:
+    name: Frontend Build & Typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: platform/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript & Vue SFC typecheck
+        run: npx --yes -p typescript@5 -p vue-tsc@2 vue-tsc --noEmit
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify build outputs and JS syntax
+        run: |
+          for file in dist/index.html dist/classic.css dist/monitor.js dist/nacl.js dist/share.html dist/share.js dist/theme.js; do
+            test -s "$file" || { echo "Missing or empty build artifact: $file"; exit 1; }
+          done
+          test -n "$(ls -A dist/assets)" || { echo "dist/assets is empty"; exit 1; }
+          node --check dist/monitor.js
+          node --check dist/share.js
+          node --check dist/theme.js
+
+      - name: Upload monitor.js for unit tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-monitor-js
+          path: platform/frontend/dist/monitor.js
+          retention-days: 1
+
   unit-tests:
     name: Unit Tests (Python ${{ matrix.python-version }})
+    needs: frontend-build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -24,7 +68,13 @@ jobs:
         python-version: ['3.11', '3.12', '3.13']
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Download built monitor.js
+        uses: actions/download-artifact@v8
+        with:
+          name: frontend-monitor-js
+          path: platform/frontend/dist
 
       - name: Install Nginx for template validation
         run: |
@@ -32,7 +82,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends nginx
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -46,55 +96,26 @@ jobs:
           pip install -r collector/requirements.txt -r platform/backend/requirements.txt pytest pytest-cov
 
       - name: Run unit tests (including Linux systemd/nginx/transaction checks)
+        env:
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage
         run: |
           python -m pytest tests/unit -v \
             --cov=observe_config \
             --cov=collector \
             --cov=platform/backend \
+            --cov=helpers \
             --cov=deploy \
             --cov-report=term-missing
-
-  frontend-build:
-    name: Frontend Build
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: platform/frontend
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: platform/frontend/package-lock.json
-
-      - name: Install dependencies and build
-        run: |
-          npm ci
-          npm run build
-
-      - name: Verify build outputs and JS syntax
-        run: |
-          for file in dist/index.html dist/classic.css dist/monitor.js dist/nacl.js dist/share.html dist/share.js dist/theme.js; do
-            test -s "$file" || { echo "Missing or empty build artifact: $file"; exit 1; }
-          done
-          test -n "$(ls -A dist/assets)" || { echo "dist/assets is empty"; exit 1; }
-          node --check dist/monitor.js
-          node --check dist/share.js
-          node --check dist/theme.js
 
   static-checks:
     name: Static & Repo Checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -102,12 +123,10 @@ jobs:
         run: |
           python3 -m compileall -q observe_config.py collector platform/backend helpers deploy tests
 
-      - name: Python Ruff check (high-confidence errors)
+      - name: Python Ruff check (high-confidence errors with explicit backend builtins)
         run: |
           pip install --quiet ruff
-          # platform/backend/*.py injects shared helpers dynamically via globals().update(...)
-          ruff check --select E9,F63,F7,F82 --per-file-ignores "platform/backend/*.py:F821" \
-            observe_config.py collector platform/backend helpers deploy tests
+          ruff check observe_config.py collector platform/backend helpers deploy tests
 
       - name: Shell POSIX syntax and ShellCheck
         run: |
@@ -144,12 +163,57 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           for path in (
+              '.bandit-baseline.json',
               'collector/settings.example.json',
               'platform/frontend/package.json',
               'platform/frontend/package-lock.json',
+              'platform/frontend/tsconfig.json',
           ):
               json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
               print(f'Valid JSON: {path}')
+          PY
+
+      - name: Verify .env.example consistency with code
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          env_lines = pathlib.Path('.env.example').read_text(encoding='utf-8-sig').splitlines()
+          env_keys = []
+          for idx, raw in enumerate(env_lines, 1):
+              line = raw.strip()
+              if not line or line.startswith('#'):
+                  continue
+              m = re.match(r'^(OBSERVE_[A-Z0-9_]+)=', line)
+              if not m:
+                  print(f'.env.example:{idx}: invalid entry: {line}')
+                  sys.exit(1)
+              env_keys.append(m.group(1))
+
+          dups = sorted({k for k in env_keys if env_keys.count(k) > 1})
+          if dups:
+              print('Duplicate keys in .env.example:', ', '.join(dups))
+              sys.exit(1)
+
+          internal_or_prefix = {
+              'OBSERVE_ENV_FILE',
+              'OBSERVE_RUNTIME_PORT',
+              'OBSERVE_SCRIPT',
+              'OBSERVE_SMOKE_',
+              'OBSERVE_WORKERS',
+          }
+          code_keys = set()
+          for target in ('observe_config.py', 'collector', 'platform/backend', 'helpers', 'deploy'):
+              p = pathlib.Path(target)
+              files = [p] if p.is_file() else p.rglob('*.py')
+              for f in files:
+                  code_keys.update(re.findall(r'OBSERVE_[A-Z0-9_]+', f.read_text(encoding='utf-8', errors='ignore')))
+
+          missing = sorted(code_keys - set(env_keys) - internal_or_prefix)
+          if missing:
+              print('OBSERVE_* keys used in code but missing from .env.example:', ', '.join(missing))
+              sys.exit(1)
+          print(f'Verified {len(env_keys)} keys in .env.example match code references.')
           PY
 
   docs-links:
@@ -157,7 +221,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check internal Markdown links
         uses: lycheeverse/lychee-action@v2

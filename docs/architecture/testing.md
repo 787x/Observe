@@ -97,7 +97,7 @@ git status -s
 
 | 文件 | 触发时机 | 覆盖内容 |
 |---|---|---|
-| `.github/workflows/ci.yml` | Push (`main`) / PR / 手动 | Python 3.11~3.13 单元测试（含 Linux `systemd-analyze` / `nginx -t` / 回滚事务校验）、前端干净构建与产物检查、Python 编译/Ruff、Shell POSIX 语法/ShellCheck、LF 换行符、JSON 校验、文档站内死链检查 |
-| `.github/workflows/security.yml` | Push (`main`) / PR / 每周定时 / 手动 | Gitleaks 密钥防泄漏扫描、CodeQL（Python + JS/TS）、Bandit 安全扫描、`pip-audit` 与 `npm audit` 依赖漏洞审计 |
-| `.github/workflows/e2e-install.yml` | Push (`main`) / PR / 每周定时 / 手动 | Ubuntu 虚拟机真机从零 `--check` / `--minimal` 安装、`smoke_local.py` 与 Playwright `smoke.py` 冒烟、以及 `--upgrade` 升级与 `--rollback` 回滚验收 |
+| `.github/workflows/ci.yml` | Push (`main`) / PR / 手动 | 前端 `vue-tsc` 类型检查 + 干净构建与产物校验、Python 3.11~3.13 单元测试（含 Linux `systemd-analyze` / `nginx -t` / 回滚事务校验，0 skipped）、Python 编译/Ruff（含显式后端全局白名单）、Shell POSIX 语法/ShellCheck、LF 换行符、JSON 与 `.env.example` 一致性校验、文档站内死链检查 |
+| `.github/workflows/security.yml` | Push (`main`) / PR / 每周定时 / 手动 | Gitleaks 密钥防泄漏扫描、CodeQL（Python + JS/TS）、Bandit 安全扫描（阻断 High 及相对 `.bandit-baseline.json` 新增的 Medium+ 问题）、`pip-audit` 与 `npm audit` 依赖漏洞审计 |
+| `.github/workflows/e2e-install.yml` | Push (`main`) / PR / 每周定时 / 手动 | Ubuntu 虚拟机真机从零 `--check` 与标准安装（含 `collector` / `platform` / `svcctl` / `numeric` / `history`）、`smoke_local.py` 与 Playwright `smoke.py` 全路由零 JS 报错冒烟、以及 `--upgrade` 升级与 `--rollback` 回滚验收 |
 | `.github/dependabot.yml` | 每周定时 | 自动检查 `collector`、`platform/backend`、`platform/frontend` 与 `github-actions` 依赖更新 |

@@ -27,25 +27,28 @@ jobs:
         os: ${{ github.event_name == 'pull_request' && fromJson('["ubuntu-24.04"]') || fromJson('["ubuntu-24.04", "ubuntu-22.04"]') }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run read-only preflight check
         run: sudo bash deploy/install.sh --check --non-interactive
 
-      - name: Run minimal installation
-        run: sudo bash deploy/install.sh --minimal --non-interactive
+      - name: Run standard installation (collector + platform + svcctl + numeric + history)
+        run: sudo bash deploy/install.sh --non-interactive
 
-      - name: Verify systemd services are active
+      - name: Verify systemd services, sockets, and timers are active
         run: |
           systemctl is-active observe.service
           systemctl is-active observe-v2.service
+          systemctl is-active observe-svcctl.socket
+          systemctl is-active observe-numeric.socket
+          systemctl is-active observe-history.timer
 
       - name: Run local API smoke test
         run: |
           OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
             /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
 
-      - name: Run Playwright browser smoke test
+      - name: Run Playwright browser smoke test (all local routes + zero pageerror)
         run: |
           python3 -m venv /tmp/observe-smoke-venv
           /tmp/observe-smoke-venv/bin/pip install --quiet playwright
@@ -59,6 +62,9 @@ jobs:
           sudo bash deploy/install.sh --upgrade --non-interactive
           systemctl is-active observe.service
           systemctl is-active observe-v2.service
+          systemctl is-active observe-svcctl.socket
+          systemctl is-active observe-numeric.socket
+          systemctl is-active observe-history.timer
           OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
             /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
 
@@ -68,11 +74,14 @@ jobs:
           sudo bash deploy/install.sh --rollback --non-interactive --yes
           systemctl is-active observe.service
           systemctl is-active observe-v2.service
+          systemctl is-active observe-svcctl.socket
+          systemctl is-active observe-numeric.socket
+          systemctl is-active observe-history.timer
           OBSERVE_SMOKE_PASSWORD="$(sudo cat /var/lib/observe/password)" \
             /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
 
       - name: Collect service diagnostics on failure
         if: failure()
         run: |
-          sudo systemctl status observe.service observe-v2.service --no-pager || true
-          sudo journalctl -u observe.service -u observe-v2.service --no-pager -n 100 || true
+          sudo systemctl status observe.service observe-v2.service observe-svcctl.socket observe-numeric.socket observe-history.timer --no-pager || true
+          sudo journalctl -u observe.service -u observe-v2.service -u observe-svcctl.socket -u observe-numeric.socket -u observe-history.timer --no-pager -n 100 || true
