@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { Sparkles, RefreshCw, ExternalLink, KeyRound, Lock, Copy, Check, Trash2, Plus, PlugZap, Clock, CheckCircle2, XCircle, Edit3 } from 'lucide-vue-next'
 import { aiRequest, fetchAiConfig, aiConfigCache, REASONING_LABELS, type AiConfigState, type AiSavedConfig, type AiMonitorConfig } from './aiApi'
 import AiConfigAssist from './AiConfigAssist.vue'
@@ -110,9 +110,6 @@ function editConfig(item: AiSavedConfig) {
   err.value = ''
   models.value = []
   modelStats.value = ''
-  testState.value = item.health?.status === 'ok' ? 'ok' : item.health?.status === 'error' ? 'fail' : 'idle'
-  testMs.value = item.health?.ms || 0
-  testErr.value = item.health?.error || ''
   form.value = {
     name: item.name,
     provider: item.provider,
@@ -123,6 +120,14 @@ function editConfig(item: AiSavedConfig) {
     auth_mode: item.auth_mode,
     api_key: '',
   }
+  const st = item.health?.status === 'ok' ? 'ok' : item.health?.status === 'error' ? 'fail' : 'idle'
+  const ms = item.health?.ms || 0
+  const er = item.health?.error || ''
+  nextTick(() => {
+    testState.value = st
+    testMs.value = ms
+    testErr.value = er
+  })
 }
 
 function applyPreset(pid: string) {
@@ -741,7 +746,7 @@ const reasoningHint = computed(() => {
           <label for="aiInterval">检测间隔（分钟，≥ 5，无 1440 上限）</label>
           <input id="aiInterval" type="number" min="5" max="525600" v-model.number="monitor.interval_minutes">
           <div class="seg">
-            <button v-for="[m, lbl] in [[30,'30分钟'],[60,'1小时'],[360,'6小时'],[1440,'24小时'],[10080,'7天']]" :key="m" type="button" class="sm-btn" @click="monitor.interval_minutes = m as number">{{ lbl }}</button>
+            <button v-for="[m, lbl] in [[30,'30分钟'],[60,'1小时'],[360,'6小时'],[1440,'24小时'],[10080,'7天']]" :key="m" type="button" class="sm-btn" @click="monitor.interval_minutes = Number(m)">{{ lbl }}</button>
           </div>
           <small>当前周期：{{ formatIntervalHuman(monitor.interval_minutes) }}</small>
         </div>

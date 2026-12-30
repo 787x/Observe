@@ -293,3 +293,60 @@ if __name__ == '__main__':
         r_clr = c.post('/api/ai/config', json=dict(op='clear_key', id=mimo_id), headers=h)
         assert r_clr.status_code == 200
         assert next(x for x in r_clr.json['configs'] if x['id'] == mimo_id)['has_key'] is False
+
+        # 9. Additional edge-case coverage:
+        # 9a. save_monitor validation boundaries
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=4)), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=600000)), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=['25:00'])), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=[])), headers=h).status_code == 400
+        assert c.post('/api/ai/config', json=dict(op='save_monitor', monitor=dict(enabled=True, schedule_mode='daily_time', daily_times=['09:00'], timezone='Mars/Olympus')), headers=h).status_code == 400
+
+        # 9b. Uncapped interval mode (>1440 min, e.g. 7 days = 10080 min) real run_scheduled_checks trigger check
+        assert c.post('/api/ai/config', json=dict(op='activate', id=ds_id), headers=h).status_code == 200
+        assert c.post('/api/ai/config', json=dict(
+            op='save_monitor',
+            monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=10080, scope='active', notify_home=True, notify_email=False),
+        ), headers=h).status_code == 200
+        with server.app.app_context(), patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            # Last check was at t_next_0800; 6 days later -> not due yet
+            assert ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800 + 6 * 86400) == []
+            # 7 days later (10080 minutes) -> due and runs
+            res_iv = ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800 + 7 * 86400)
+            assert len(res_iv) == 1 and res_iv[0]['ok'] is True
+
+        # 9c. Ad-hoc form test (Responses API) does not pollute saved health, and run_all batch check works
+        resp_captured = {}
+
+        def fake_test_responses(url, headers=None, json=None, **kwargs):
+            resp_captured['url'] = url
+            resp_captured['payload'] = json
+            return FakeResp(200, {'id': 'resp_1', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'OK'}]}]})
+
+        with patch.object(ai_assist.requests, 'post', side_effect=fake_test_responses):
+            rt_adhoc = c.post('/api/ai/test', json=dict(
+                provider='openai', base_url='https://api.openai.com/v1',
+                model='gpt-5', protocol='responses', api_key='sk-temp-only',
+            ), headers=h)
+            assert rt_adhoc.status_code == 200 and rt_adhoc.json['ok'] is True
+            assert resp_captured['url'] == 'https://api.openai.com/v1/responses'
+            assert resp_captured['payload']['max_output_tokens'] == 32
+            assert 'config' not in rt_adhoc.json
+
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            rt_all = c.post('/api/ai/test', json=dict(op='run_all'), headers=h)
+            assert rt_all.status_code == 200 and len(rt_all.json['results']) == 1
+
+        # 9d. Deleting active config falls back active_id to remaining config
+        r_del_active = c.post('/api/ai/config', json=dict(op='delete', id=ds_id), headers=h)
+        assert r_del_active.status_code == 200
+        assert r_del_active.json['active_id'] == mimo_id
+
+        # 9e. Step-up auth (428) protects POST /api/ai/config while exempting /api/ai/test & /api/ai/models
+        with server.app.app_context():
+            server.put('policyprivate', json.dumps(dict(hours=8, days=0, methods=['email'], step=True)))
+            server.put('recent' + server.digest(h['X-Session']), '0')
+        assert c.post('/api/ai/config', json=dict(op='activate', id=mimo_id), headers=h).status_code == 428
+        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+            # Exempt from 428 step-up
+            assert c.post('/api/ai/test', json=dict(provider='openai', base_url='https://api.openai.com/v1', model='gpt-5', protocol='chat', api_key='sk-1'), headers=h).status_code == 200

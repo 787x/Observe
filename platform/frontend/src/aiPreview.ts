@@ -7,6 +7,7 @@ export interface PreviewRow {
   id: string
   cells: PreviewCell[]
   defaultChecked?: boolean
+  locked?: boolean
 }
 
 export interface PreviewTableSpec {
@@ -92,6 +93,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
     const rows: PreviewRow[] = []
     rows.push({
       id: 'mode',
+      locked: true,
       cells: [
         { text: '运行模式', tone: 'blue' },
         { text: SCHED_MODES[draft.mode] || draft.mode, tone: 'ok' },
@@ -184,6 +186,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
         : '手动点击或 API 触发'
     rows.push({
       id: 'meta',
+      locked: true,
       cells: [
         { text: '基本信息', tone: 'blue' },
         { text: draft.name || '未命名工作流', tone: 'ok' },
@@ -218,6 +221,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
     const rows: PreviewRow[] = []
     rows.push({
       id: 'base',
+      locked: true,
       cells: [
         { text: '接口路径', tone: 'blue' },
         { text: `/api/v1/…/${draft.slug}`, tone: 'code' },
@@ -272,6 +276,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
     const rows: PreviewRow[] = []
     rows.push({
       id: 'base',
+      locked: true,
       cells: [
         { text: '实例配置', tone: 'blue' },
         { text: `/mcp/${draft.slug}`, tone: 'code' },
@@ -298,6 +303,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
   if (scene === 'business_table') {
     const rows: PreviewRow[] = [{
       id: 'table_name',
+      locked: true,
       cells: [
         { text: '数据表名', tone: 'blue' },
         { text: draft.name, tone: 'code' },
@@ -321,6 +327,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
     const rows: PreviewRow[] = [
       {
         id: 'primary',
+        locked: true,
         cells: [
           { text: '主存储与启用', tone: 'blue' },
           { text: STORE_NAMES[draft.primary] || draft.primary, tone: 'ok' },
@@ -369,6 +376,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
     })
     rows.push({
       id: 'action',
+      locked: true,
       cells: [
         { text: '检查动作', tone: 'ok' },
         { text: EX_ACTIONS[draft.action] || draft.action, tone: 'ok' },
@@ -408,6 +416,14 @@ export function buildSelectedDraft(scene: string, draft: any, checkedIds: Set<st
     if (clone.mode === 'scheduled' && Array.isArray(clone.windows)) {
       clone.windows = clone.windows.filter((_: any, idx: number) => checkedIds.has(`win:${idx}`))
     }
+    if (!checkedIds.has('grace')) {
+      delete clone.grace_before
+      delete clone.grace_after
+    }
+    if (!checkedIds.has('action')) {
+      delete clone.window_action
+      delete clone.probe_interval
+    }
     if (!checkedIds.has('clear_active')) clone.clear_active_on_window = false
     if (clone.suppress) {
       for (const k of Object.keys(clone.suppress)) {
@@ -427,7 +443,19 @@ export function buildSelectedDraft(scene: string, draft: any, checkedIds: Set<st
 
   if (scene === 'workflow') {
     if (clone.config && Array.isArray(clone.config.steps)) {
-      clone.config.steps = clone.config.steps.filter((_: any, idx: number) => checkedIds.has(`step:${idx}`))
+      const kept = clone.config.steps.filter((_: any, idx: number) => checkedIds.has(`step:${idx}`))
+      kept.forEach((st: any, idx: number) => {
+        if (st.kind === 'condition' && st.otherwise > 0 && !(idx + 2 <= st.otherwise && st.otherwise <= kept.length)) {
+          st.otherwise = -1
+        }
+      })
+      clone.config.steps = kept
+      const caps = new Set(kept.map((s: any) => s.kind === 'check' ? `check:${s.node}:${s.action}` : s.kind === 'http' ? `http:${s.target}` : s.kind))
+      if (clone.config.grants && typeof clone.config.grants === 'object') {
+        for (const actor of Object.keys(clone.config.grants)) {
+          clone.config.grants[actor] = (clone.config.grants[actor] || []).filter((c: string) => caps.has(c))
+        }
+      }
     }
     return clone
   }
@@ -464,12 +492,29 @@ export function buildSelectedDraft(scene: string, draft: any, checkedIds: Set<st
   }
 
   if (scene === 'business_bucket') {
+    if (!checkedIds.has('mode')) {
+      delete clone.mode
+      delete clone.replica
+      delete clone.fallback
+    }
+    if (!checkedIds.has('quota')) {
+      delete clone.quota
+      delete clone.stage
+      delete clone.cache
+    }
     if (!checkedIds.has('days')) clone.days = 0
     return clone
   }
 
   if (scene === 'execution_job') {
     clone.nodes = (clone.nodes || []).filter((n: string) => checkedIds.has(`node:${n}`))
+    if (!checkedIds.has('timing')) {
+      delete clone.samples
+      delete clone.gap
+      delete clone.timeout
+      delete clone.parallel
+      delete clone.retries
+    }
     return clone
   }
 

@@ -72,10 +72,14 @@ const allChecked = computed(() => {
 
 function toggleAll(checked: boolean) {
   const rows = previewSpec.value?.rows || []
-  checkedIds.value = checked ? rows.map(r => r.id) : []
+  checkedIds.value = checked
+    ? rows.map(r => r.id)
+    : rows.filter(r => r.locked).map(r => r.id)
 }
 
 function toggleRow(id: string, checked: boolean) {
+  const row = previewSpec.value?.rows.find(r => r.id === id)
+  if (row?.locked) return
   const set = new Set(checkedIds.value)
   if (checked) set.add(id)
   else set.delete(id)
@@ -337,13 +341,15 @@ const applyButtonText = computed(() => {
                 <tr
                   v-for="row in previewSpec.rows"
                   :key="row.id"
-                  :class="{ unchecked: !checkedIds.includes(row.id) }"
-                  @click="toggleRow(row.id, !checkedIds.includes(row.id))"
+                  :class="{ unchecked: !checkedIds.includes(row.id), locked: row.locked }"
+                  @click="!row.locked && toggleRow(row.id, !checkedIds.includes(row.id))"
                 >
                   <td class="ai-col-chk" @click.stop>
                     <input
                       type="checkbox"
                       :checked="checkedIds.includes(row.id)"
+                      :disabled="row.locked"
+                      :title="row.locked ? '基础必选项' : ''"
                       @change="toggleRow(row.id, ($event.target as HTMLInputElement).checked)"
                     >
                   </td>
