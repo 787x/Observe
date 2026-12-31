@@ -7,7 +7,7 @@ import flask as f
 import home
 
 SOCK_PATH = '/run/observe-svcctl.sock'
-UNIT_RE = re.compile(r'^[a-zA-Z0-9@_.-]{1,120}\.service$')
+UNIT_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9@_.-]{0,119}\.service$')
 DOCKER_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$')
 ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
 URL_RE = re.compile(r'^https?://[^\s<>"\']{1,500}$')
@@ -137,6 +137,8 @@ def endpoint():
                 f.abort(404)
             lines = f.request.args.get('lines', 80, type=int) or 80
             res = call_helper(dict(op='logs', kind=row['kind'], target=row['target'], lines=max(1, min(200, lines))))
+            if res.get('code') == 403:
+                f.abort(403)
             return dict(ok=bool(res.get('ok')), id=log_id, name=row['name'], target=row['target'], logs=res.get('logs', ''), error=res.get('error', ''))
 
         if f.request.args.get('discover') == '1':
@@ -153,8 +155,8 @@ def endpoint():
         db_rows = rows('select * from managed_services order by readonly asc, sort_order asc, name asc')
         req_items = [dict(kind=r['kind'], target=r['target']) for r in db_rows]
         live_map = {}
-        if req_items:
-            res = call_helper(dict(op='inspect', items=req_items))
+        for offset in range(0, len(req_items), 60):
+            res = call_helper(dict(op='inspect', items=req_items[offset:offset + 60]))
             if not res.get('ok'):
                 f.abort(503)
             for it in res.get('items', []):
@@ -196,7 +198,12 @@ def endpoint():
         group_name = str(x.get('group_name', '业务服务')).strip() or '业务服务'
         note = str(x.get('note', '')).strip()
         readonly = 1 if x.get('readonly') else 0
-        sort_order = int(x.get('sort_order', 100)) if str(x.get('sort_order', '100')).lstrip('-').isdigit() else 100
+        raw_order = str(x.get('sort_order', 100))
+        if not re.fullmatch(r'-?[0-9]{1,10}', raw_order):
+            f.abort(400)
+        sort_order = int(raw_order)
+        if not -(2**31) <= sort_order < 2**31:
+            f.abort(400)
         if kind == 'systemd' and not target.endswith('.service'):
             target += '.service'
         if kind == 'systemd' and not UNIT_RE.fullmatch(target):

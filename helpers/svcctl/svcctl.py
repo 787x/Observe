@@ -17,12 +17,14 @@ from pathlib import Path
 PUBLIC_IP = cfg_env.env.get('OBSERVE_PUBLIC_HOST') or cfg_env.urlsplit(cfg_env.PUBLIC).hostname or ''
 TAILSCALE_IP = cfg_env.PRIVATE_IP
 
-UNIT_RE = re.compile(r'^[a-zA-Z0-9@_.-]{1,120}\.service$')
+UNIT_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9@_.-]{0,119}\.service$')
 DOCKER_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$')
 PORT_RE = re.compile(r'(?:(\d+\.\d+\.\d+\.\d+)|\[([^\]]+)\]):(\d+)$')
 PID_RE = re.compile(r'pid=(\d+)')
 
 PROTECTED_UNITS = frozenset({
+    'ufw.service', 'apparmor.service', 'fail2ban.service', 'firewalld.service',
+    'nftables.service', 'auditd.service', 'observe-runner.service',
     'observe-v2.service',
     'observe.service',
     'nginx.service',
@@ -111,7 +113,32 @@ def is_protected(kind, target):
         if target in PROTECTED_UNITS:
             return True
         return any(target.startswith(p) for p in PROTECTED_PREFIXES)
-    return False
+    return target not in cfg_env.env.get('OBSERVE_MANAGED_CONTAINERS', '').split(',')
+
+
+def protected_unit(unit, info):
+    canonical = info.get('Id')
+    names = info.get('Names', '').split()
+    return (info.get('LoadState') != 'loaded' or not names
+            or not valid_target('systemd', canonical)
+            or any(is_protected('systemd', name) for name in [unit, canonical, *names]))
+
+
+def control_target(kind, target):
+    if is_protected(kind, target):
+        return None
+    if kind == 'systemd':
+        rc, out, _ = run_cmd(['systemctl', 'show', '--property=Id,Names,LoadState', '--', target], timeout=6)
+        info = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+        if not rc and not protected_unit(target, info):
+            return info['Id']
+    else:
+        # Bind authorization to the exact container name and act on the immutable ID.
+        rc, out, _ = run_cmd(['docker', 'container', 'inspect', '--format', '{{.Name}} {{.Id}}', '--', target], timeout=6)
+        name, _, ident = out.strip().partition(' ')
+        if not rc and name == '/' + target and re.fullmatch('[a-f0-9]{64}', ident):
+            return ident
+    return None
 
 
 def valid_target(kind, target):
@@ -256,10 +283,10 @@ def inspect_systemd(unit, ports_by_pid, proxies):
     props = [
         'LoadState', 'ActiveState', 'SubState', 'UnitFileState',
         'Description', 'MainPID', 'MemoryCurrent', 'ActiveEnterTimestamp',
-        'ControlGroup',
+        'ControlGroup', 'Id', 'Names',
     ]
     rc, out, _ = run_cmd(
-        ['systemctl', 'show', unit, '--no-pager', '--property=' + ','.join(props)],
+        ['systemctl', 'show', '--no-pager', '--property=' + ','.join(props), '--', unit],
         timeout=6,
     )
     info = {}
@@ -308,12 +335,12 @@ def inspect_systemd(unit, ports_by_pid, proxies):
         started=info.get('ActiveEnterTimestamp', ''),
         ports=ports,
         suggested_links=infer_links(ports, proxies),
-        protected=is_protected('systemd', unit),
+        protected=protected_unit(unit, info),
     )
 
 
 def inspect_docker(name, ports_by_pid, proxies):
-    rc, out, _ = run_cmd(['docker', 'inspect', name], timeout=6)
+    rc, out, _ = run_cmd(['docker', 'container', 'inspect', '--', name], timeout=6)
     if rc != 0:
         return dict(
             kind='docker',
@@ -330,7 +357,7 @@ def inspect_docker(name, ports_by_pid, proxies):
             started='',
             ports=[],
             suggested_links=[],
-            protected=False,
+            protected=True,
         )
     try:
         arr = json.loads(out)
@@ -388,7 +415,7 @@ def inspect_docker(name, ports_by_pid, proxies):
         started=st.get('StartedAt', '') if running else '',
         ports=ports,
         suggested_links=infer_links(ports, proxies),
-        protected=False,
+        protected=is_protected('docker', name) or c.get('Name') != '/' + name,
     )
 
 
@@ -460,7 +487,7 @@ def discover_all(ports_by_pid, proxies):
                 name=cname,
                 group_name='Docker 容器',
                 note=info['description'][:80],
-                readonly=False,
+                readonly=info['protected'],
                 links=info['suggested_links'],
                 **info,
             ))
@@ -499,6 +526,11 @@ def handle(req):
     if not valid_target(kind, target):
         return dict(ok=False, code=400, error='invalid target')
 
+    if op not in ('logs', 'start', 'stop', 'restart', 'enable', 'disable'):
+        return dict(ok=False, code=400, error='invalid operation')
+    resolved = control_target(kind, target)
+    if not resolved:
+        return dict(ok=False, code=403, error='protected or unresolved service')
     if op == 'logs':
         try:
             lines = max(1, min(200, int(req.get('lines', 80))))
@@ -506,13 +538,13 @@ def handle(req):
             lines = 80
         if kind == 'systemd':
             rc, out, err = run_cmd(
-                ['journalctl', '-u', target, '-n', str(lines), '--no-pager', '-o', 'short-iso'],
+                ['journalctl', '-u', resolved, '-n', str(lines), '--no-pager', '-o', 'short-iso'],
                 timeout=10,
             )
             text = out if out else err
         else:
             rc, out, err = run_cmd(
-                ['docker', 'logs', '--tail', str(lines), '--timestamps', target],
+                ['docker', 'logs', '--tail', str(lines), '--timestamps', '--', resolved],
                 timeout=10,
             )
             text = (out + ('\n' + err if err else '')).strip()
@@ -521,14 +553,12 @@ def handle(req):
         return dict(ok=(rc == 0), logs=text, error='' if rc == 0 else err[:300])
 
     if op in ('start', 'stop', 'restart', 'enable', 'disable'):
-        if is_protected(kind, target):
-            return dict(ok=False, code=403, error='protected core service')
         if kind == 'docker':
             if op in ('enable', 'disable'):
                 return dict(ok=False, code=400, error='autostart toggle only supported for systemd')
-            rc, _, err = run_cmd(['docker', op, target], timeout=20)
+            rc, _, err = run_cmd(['docker', op, '--', resolved], timeout=20)
         else:
-            rc, _, err = run_cmd(['systemctl', op, target], timeout=20)
+            rc, _, err = run_cmd(['systemctl', op, '--', resolved], timeout=20)
         ports_by_pid = collect_listening_ports()
         proxies = collect_infra_proxies()
         item = inspect_systemd(target, ports_by_pid, proxies) if kind == 'systemd' else inspect_docker(target, ports_by_pid, proxies)
