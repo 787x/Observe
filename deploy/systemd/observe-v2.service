@@ -9,6 +9,8 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 User=observe-platform
+RuntimeDirectory=observe-policy
+RuntimeDirectoryMode=0755
 EnvironmentFile=/etc/observe/runtime.env
 Environment=OBSERVE_WORKERS=1
 @GROUPS@

@@ -1,5 +1,6 @@
 from repository import rollback_on_error
 import observe_config as cfg_env
+import threading
 import passkey
 import vault
 from nacl.exceptions import CryptoError
@@ -34,6 +35,40 @@ def send_mail(m, msg):
    client.login(m['username'], m['password'])
   client.send_message(msg)
 
+profile_lock = threading.Lock()
+
+
+def publish_profile(choice):
+ # The platform is the sole writer. Atomic replacement is visible to the
+ # collector and socket-activated helper without restarting either service.
+ marker = cfg_env.PROFILE_MARKER
+ mode = cfg_env.env.get('OBSERVE_SECURITY_PROFILE','strict') if choice=='inherit' else choice
+ pending = marker.with_name('pending')
+ pending.unlink(missing_ok=True)
+ pending.symlink_to('personal' if mode=='personal' else 'strict')
+ pending.replace(marker)
+
+
+def change_profile(x):
+ if not cfg_env.web_profile_enabled():f.abort(403)
+ choice=x.get('profile')
+ if choice not in ('personal','strict','inherit'):f.abort(400)
+ with profile_lock:
+  with db():
+   sql('begin immediate')
+   previous=get('security_profile') or 'inherit'
+   if x.get('previous')!=previous:f.abort(409)
+   put('security_profile',choice)
+   log('安全模式 · '+previous+' → '+choice+' · '+zone())
+   try:
+    publish_profile(choice)
+    db().commit()
+   except Exception:
+    publish_profile(previous)
+    raise
+ return dict(ok=True)
+
+
 def install(app, _db, _sql, _log, _get, _put, _password, _otp, _rows, _digest):
  global db, sql, log, get, put, password, otp, rows, digest
  db, sql, log, get, put, password, otp, rows, digest = _db, _sql, _log, _get, _put, _password, _otp, _rows, _digest
@@ -45,6 +80,8 @@ def install(app, _db, _sql, _log, _get, _put, _password, _otp, _rows, _digest):
   create table if not exists trusted(id text primary key,zone text,ua text,expires int);
   create table if not exists codes(id text primary key,code text,expires int);
   """)
+  if cfg_env.web_profile_enabled():
+   publish_profile(get('security_profile') or 'inherit')
   for col, typ in [('zone', "text default 'private'"), ('ua', "text default ''"), ('trustid', 'text')]:
    if col not in [x[1] for x in sql('pragma table_info(sessions)')]:
     sql('alter table sessions add column ' + col + ' ' + typ)
@@ -312,6 +349,7 @@ def manage():
  if op in ('end','forget') and not isinstance(x.get('id'),str):f.abort(400)
  if op in ('share','unshare') and not all(str(x.get(k)).isascii() and str(x.get(k)).isdigit()
      and len(str(x[k]))<=19 and 0<int(x[k])<2**63 for k in ('id','project')):f.abort(400)
+ if op == 'profile':return change_profile(x)
  if op == 'verify':
   verify(x); require_code(x, True); put('recent' + f.g.sid, str(int(time.time()))); return dict(ok=True)
  if op == 'passkey_step_begin':
@@ -402,6 +440,10 @@ def info():
  z = zone(); rp_id = passkey.request_rp_id()
  return dict(
   zone=z,
+  profile=cfg_env.security_profile(),
+  profile_choice=get('security_profile') or 'inherit',
+  profile_default=cfg_env.env.get('OBSERVE_SECURITY_PROFILE','strict'),
+  profile_enabled=cfg_env.web_profile_enabled(),
   rp_id=rp_id,
   policies={k: policy(k) for k in ['public', 'private']},
   current=f.g.sid,

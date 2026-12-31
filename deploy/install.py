@@ -82,6 +82,7 @@ def ask(msg, default):
 
 def validate_policy(c):
     require(c.get('SECURITY_PROFILE','strict') in ('strict','personal'),'无效安全模式')
+    require(c.get('WEB_PROFILE','auto') in ('auto','0'),'WEB_PROFILE 只接受 auto 或 0')
     for key in ('DOCKER_AUTO','AI_LOCAL','AI_LAN','SSH_LAN','AI_GZIP','AI_REUSE'):
         require(key not in c or c[key] in ('0','1'),key+' 只能为 0 或 1')
     for key,maximum in [('TOKEN_LIMIT',100000),('OAUTH_SOURCE_RPM',60000),('MAX_RPM',60000),('AI_RESPONSE_MIB',16)]:
@@ -332,13 +333,14 @@ def prepare_files(release, c, state):
     files.mkdir(mode=0o700)
     write(files/'observe.env',env_text(c))
     active=c.copy()
+    active['WEB_PROFILE']='1' if 'platform' in parts and c.get('WEB_PROFILE','auto')=='auto' else '0'
     if mode not in ('ip','domain','external'):
         active.update(PUBLIC_ORIGIN='',PUBLIC_HOST='',TLS_CERT_PATH='',TLS_KEY_PATH='')
     if mode!='private':
         active['PRIVATE_ORIGIN']=''
     write(files/'runtime.env',env_text(active,True))
     write(files/'network.env',env_text({k:v for k,v in active.items() if k in
-          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT','MANAGED_CONTAINERS','SECURITY_PROFILE','DOCKER_AUTO',
+          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT','MANAGED_CONTAINERS','SECURITY_PROFILE','WEB_PROFILE','DOCKER_AUTO',
            'COMPOSE_PROJECTS','LOG_UNITS','LOG_CONTAINERS')},True))
     write(files/'runner.env',env_text({'AGENT_ENDPOINT':c['AGENT_ENDPOINT']},True))
     groups={'history':'observe-history','numeric':'observe-work','svcctl':'observe-svcctl'}

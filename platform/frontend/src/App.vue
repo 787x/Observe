@@ -210,6 +210,20 @@ function togglePolicyMethod(m:string,checked:boolean){
  p.methods=['passkey','totp','email'].filter(k=>list.has(k))
 }
 
+const switchingProfile=ref(false)
+async function switchProfile(profile:'strict'|'personal'|'inherit'){
+ const current=a.value.security
+ const personal=(profile==='inherit'?current.profile_default:profile)==='personal'
+ const warning=personal?'个人模式允许管理普通容器并访问本机模型和内网 AI、SSH 服务。仅适合可信环境。':'严格模式可能中断内网采集、模型调用和容器管理。'
+ if(switchingProfile.value||!confirm(warning+' 此操作影响所有入口，确认切换？'))return
+ switchingProfile.value=true
+ try{
+  await api('security',{op:'profile',profile,previous:current.profile_choice})
+  await load()
+ }catch(e:any){alert(e.message);await load()}
+ finally{switchingProfile.value=false}
+}
+
 async function security(op:string,id?:any,p?:number){
  try{
   if(op==='policy'){
@@ -517,6 +531,17 @@ Authorization: Bearer &lt;应用密钥&gt;</pre></article></template>
 <Business v-if="tab===4 && a" :a="a" :api="api"/>
 <ApiCenter v-if="tab===3 && a" :api="api" :a="a"/>
 <template v-if="tab===2">
+ <article>
+  <section class="line">
+   <b>个人模式 · {{a.security.profile==='personal'?'已开启':'已关闭'}}</b>
+   <button role="switch" :aria-checked="a.security.profile==='personal'" aria-label="个人模式"
+    :disabled="switchingProfile||!a.security.profile_enabled"
+    @click="switchProfile(a.security.profile==='personal'?'strict':'personal')">{{a.security.profile==='personal'?'关闭个人模式':'开启个人模式'}}</button>
+  </section>
+  <p>全局生效。个人模式放宽普通容器、内网 SSH 和 AI 访问。单项配置优先，设备令牌读取仍需单独授权。</p>
+  <small>部署默认值为{{a.security.profile_default==='personal'?'个人模式':'严格模式'}} · {{!a.security.profile_enabled?'部署未启用网页切换':a.security.profile_choice==='inherit'?'跟随部署配置':'使用网页设置'}}</small>
+  <button v-if="a.security.profile_enabled&&a.security.profile_choice!=='inherit'" :disabled="switchingProfile" @click="switchProfile('inherit')">跟随部署配置</button>
+ </article>
  <article>
   <b>动态验证码（TOTP）· {{a.otp?'已启用':'未启用'}}</b>
   <p>验证器绑定后可用于公网与私网入口。请离线保存或下载恢复码。</p>

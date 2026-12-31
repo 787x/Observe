@@ -49,6 +49,10 @@ class InstallTests(unittest.TestCase):
         managed=dest/'managed'
         network=d.read_env(managed/'network.env')
         self.assertEqual(network['SECURITY_PROFILE'],'personal')
+        self.assertEqual(network['WEB_PROFILE'],'1')
+        self.assertEqual(d.read_env(managed/'runtime.env')['WEB_PROFILE'],'1')
+        locked,_=self.prepare(2,WEB_PROFILE='0')
+        self.assertEqual(d.read_env(locked/'managed/network.env')['WEB_PROFILE'],'0')
         self.assertEqual(network['LOG_UNITS'],'ssh.service')
         self.assertNotIn('AI_NETWORKS',network)
         self.assertIn('AI_NETWORKS',d.read_env(managed/'runtime.env'))

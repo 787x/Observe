@@ -47,9 +47,27 @@ for node, target in list(SSH.items()) + ([("nas", NAS)] if NAS else []):
     if node == "ecs" or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}", node) or not re.fullmatch(r"[\w][\w.-]*@[\w.:_-]+", target):
         raise ValueError("Invalid SSH target")
 
+# Read only a marker's link text, never open a path supplied by the platform
+# (the service helper runs as root). Missing or malformed markers fail closed.
+PROFILE_MARKER = Path('/run/observe-policy/current')
+
+
+def web_profile_enabled():
+    return env.get('OBSERVE_WEB_PROFILE') == '1'
+
+
+def security_profile():
+    if not web_profile_enabled():
+        return env.get('OBSERVE_SECURITY_PROFILE', 'strict')
+    try:
+        return 'personal' if os.readlink(PROFILE_MARKER) == 'personal' else 'strict'
+    except OSError:
+        return 'strict'
+
+
 # The deployment selects a preset. An explicit per-feature value always wins.
 def personal(feature):
-    return env.get('OBSERVE_' + feature, '1' if env.get('OBSERVE_SECURITY_PROFILE') == 'personal' else '0') == '1'
+    return env.get('OBSERVE_' + feature, '1' if security_profile() == 'personal' else '0') == '1'
 
 
 def limit(key, default, maximum):
