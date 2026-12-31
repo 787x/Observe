@@ -243,6 +243,10 @@ if __name__ == '__main__':
   assert response.json=={'ok':True} and len(cookies)==2
   assert all(cookie.startswith('__Host-observe_') and 'HttpOnly' in cookie and 'Secure' in cookie and 'SameSite=Strict' in cookie for cookie in cookies)
   assert post(web,password='sample')=={'ok':True}
+  trusted_cookie=c.get_cookie('__Host-observe_trusted')
+  assert trusted_cookie.value.startswith('sealed:v1:')
+  c.set_cookie('__Host-observe_trusted',trusted_cookie.value[:-6]+'AAAAAA',secure=True)
+  assert 'ok' not in post(web,password='sample')
   # Wrong origin inside clientDataJSON must fail
   bad_beg=post(public,'passkey/login/begin')
   bad_cred=auth_fn(bad_beg['webauthn'],'https://evil.example.org')

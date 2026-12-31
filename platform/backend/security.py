@@ -1,6 +1,8 @@
 from repository import rollback_on_error
 import observe_config as cfg_env
 import passkey
+import vault
+from nacl.exceptions import CryptoError
 import ipaddress
 import flask as f, time, json, secrets, hmac, os, ssl, smtplib
 from pathlib import Path
@@ -200,6 +202,16 @@ def session_key():
  if browser(): return f.request.cookies.get(cookie_name('sid'), '')
  return f.request.headers.get('X-Session', '')
 
+def trusted_id(x, z):
+ if not browser():
+  return digest(str(x.get('trusted', '')))
+ value = f.request.cookies.get(cookie_name('trusted'), '')
+ if not value.startswith(vault.PREFIX): return ''
+ try:
+  return vault.reveal(value, 'browser-trust:' + z)
+ except (CryptoError, ValueError):
+  return ''
+
 def _issue_session(z, remember=False, existing_tid=None, suffix=''):
  p = policy(z); now = int(time.time())
  ua = f.request.user_agent.string[:180]
@@ -218,12 +230,14 @@ def _issue_session(z, remember=False, existing_tid=None, suffix=''):
  options = dict(httponly=True, secure=z == 'public' or f.request.headers.get('Origin','').startswith('https://'), samesite='Strict', path='/')
  response.set_cookie(cookie_name('sid'), key, **options)
  if 'trusted' in out:
-  response.set_cookie(cookie_name('trusted'), out['trusted'], max_age=86400*p['days'], **options)
+  # The browser stores only the sealed record ID, never the API credential.
+  record = vault.seal(tid, 'browser-trust:' + z)
+  response.set_cookie(cookie_name('trusted'), record, max_age=86400*p['days'], **options)
  return response
 
 def login():
  x = f.request.json; verify(x); z = zone(); p = policy(z); now = int(time.time())
- ua = f.request.user_agent.string[:180]; tid = digest(f.request.cookies.get(cookie_name('trusted'), '') if browser() else str(x.get('trusted', '')))
+ ua = f.request.user_agent.string[:180]; tid = trusted_id(x, z)
  valid = bool(p['days'] and sql('select 1 from trusted where id=? and zone=? and expires>? and ua=?', tid, z, now, ua).fetchone())
  if not valid:
   require_code(x)
