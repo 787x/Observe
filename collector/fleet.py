@@ -99,7 +99,11 @@ def change(x,reader):
    if k!='ecs':
     h=x['host'].strip();u=x['user'].strip();p=int(x['port'])
     if not re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}',u) or not 1<=p<=65535:raise ValueError('检查用户名与端口')
-    resolve_target(h,p)
+    original=devices.get(k)
+    lock.release()
+    try:resolve_target(h,p)
+    finally:lock.acquire()
+    if devices.get(k) is not original:raise ValueError('设备配置已更新，请重新保存')
     if (d.get('host'),d.get('port'))!=(h,p) and not d.get('legacy'):
      Path(k+'.hosts').unlink(missing_ok=True)
     if (d.get('host'),d.get('user'),d.get('port'))!=(h,u,p):

@@ -49,7 +49,16 @@ def init(app, _sql, _log):
  app.add_url_rule('/api/v1/<int:p>/flows/<int:i>/run','trigger_flow',trigger,methods=['POST'])
  if os.getenv('OBSERVE_WORKERS')=='1':threading.Thread(target=worker,args=(app,),daemon=True).start()
 def occupied(p):return q('select 1 from workflows where p=?',p).fetchone()
-def config(i,v):return json.loads(q('select config from versions where flow=? and v=?',i,v).fetchone()[0])
+def config(i,v):
+ # Published versions are immutable. Resolve live grants when reading a version,
+ # including when restoring it, so deleted clients cannot reappear.
+ cfg=json.loads(q('select config from versions where flow=? and v=?',i,v).fetchone()[0])
+ grants=cfg['grants']
+ if any(actor.startswith('app:') for actor in grants):
+  project=q('select p from workflows where id=?',i).fetchone()[0]
+  clients={'app:'+str(row[0]) for row in sql('select id from clients where p=?',project)}
+  cfg['grants']={actor:caps for actor,caps in grants.items() if actor=='trigger' or actor in clients}
+ return cfg
 def bypass():return q('select bypass from flow_settings').fetchone()[0]
 def cap(s):
  k=s['kind']
@@ -202,24 +211,34 @@ def schedule():
  capacity=100-q("select count(*) from runs where state in ('ready','job','approval')").fetchone()[0]
  for w in rows('select * from workflows where enabled=1'):
   if capacity<=0:break
-  c=config(w['id'],w['version'])
-  if c['mode']=='timer' and w['due']<=now():
+  q('savepoint schedule_one')
+  try:
+   capacity=schedule_one(w,capacity)
+  except Exception as exc:
+   q('rollback to schedule_one')
+   f.current_app.logger.error('workflow trigger %s: %s',w['id'],type(exc).__name__)
+  finally:q('release schedule_one')
+ db().commit()
+
+def schedule_one(w,capacity):
+ c=config(w['id'],w['version'])
+ if c['mode']=='timer' and w['due']<=now():
+  try:
+   start(w,'trigger','timer:'+str(w['due']))
+   capacity-=1
+  except HTTPException as e:
+   if e.code==429:return 0
+  q('update workflows set due=? where id=?',now()+c['minutes']*60,w['id'])
+ elif c['mode']=='event':
+  for item in events.rows("""select i.id from inbox i join deliveries d on d.id=i.event join subscriptions s on s.id=d.sub where s.p=? and s.enabled=1 and d.sub=? and d.topic=? and i.id>? order by i.id limit 10""",w['p'],c['sub'],c['topic'],w['cursor']):
+   if capacity<=0:break
    try:
-    start(w,'trigger','timer:'+str(w['due']))
+    start(w,'trigger','inbox:'+str(item['id']))
     capacity-=1
    except HTTPException as e:
-    if e.code==429:break
-   q('update workflows set due=? where id=?',now()+c['minutes']*60,w['id'])
-  elif c['mode']=='event':
-   for item in events.rows("""select i.id from inbox i join deliveries d on d.id=i.event join subscriptions s on s.id=d.sub where s.p=? and s.enabled=1 and d.sub=? and d.topic=? and i.id>? order by i.id limit 10""",w['p'],c['sub'],c['topic'],w['cursor']):
-    if capacity<=0:break
-    try:
-     start(w,'trigger','inbox:'+str(item['id']))
-     capacity-=1
-    except HTTPException as e:
-     if e.code==429:capacity=0;break
-    q('update workflows set cursor=? where id=?',item['id'],w['id'])
- db().commit()
+    if e.code==429:capacity=0;break
+   q('update workflows set cursor=? where id=?',item['id'],w['id'])
+ return capacity
 def health(target):
  with requests.get(TARGETS[target],timeout=3,allow_redirects=False,stream=True) as r:return r.status_code
 def advance(rid):

@@ -1,3 +1,4 @@
+import {applyHealth} from '../src/aiHealth.ts'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createRequest, recentBars, safeUrl} from '../src/request.ts'
@@ -50,4 +51,17 @@ test('explicit alarm preferences remain distinct from omitted options', () => {
   assert.equal(rows.find(r=>r.id==='sup:offline').defaultChecked,true)
   const result = buildSelectedDraft('device_schedule',draft,new Set(['sup:offline']))
   assert.deepEqual(result.suppress,{offline:false})
+})
+
+test('delayed row and batch results never restore removed or overwritten settings', async () => {
+  const row = (id, model, last_checked) => ({id,model,health:{last_checked}})
+  const old = {active_id:'a',configs:[row('a','old',9),row('b','old',9),row('c','same',9)]}
+  const current = structuredClone(old)
+  const pending = Promise.resolve(old).then(result => applyHealth(current,result,['a','b','c']))
+  current.active_id = 'b'
+  current.configs = [row('b','new',1),row('c','same',10)]
+  await pending
+  assert.deepEqual(current,{active_id:'b',configs:[row('b','new',1),row('c','same',10)]})
+  applyHealth(current,{configs:[row('c','same',11)]},['c'])
+  assert.equal(current.configs[1].health.last_checked,11)
 })

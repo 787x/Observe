@@ -1,4 +1,4 @@
-import os,tempfile,sys,time,hmac,json,uuid
+import os,tempfile,sys,hmac,uuid
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'platform'/'backend'))
 import contextlib
@@ -95,4 +95,31 @@ if __name__ == '__main__':
    admin('replay','events',id=sub['id'],event=1)
    events.tick();w.schedule();w.schedule()
    assert e.q('select count(*) from runs').fetchone()[0]==count+1
+
+   # Old versions keep their original grants, while edits and restores only
+   # expose clients that still exist.
+   timer=dict(mode='timer',minutes=1,steps=[dict(kind='notify',text='ok')],
+              grants={'trigger':['notify'],'app:1':['notify']})
+   first=admin('save',name='first',config=timer)
+   second=admin('save',name='second',config=timer)
+   second=admin('save',name='second',config=timer,**second)
+   admin('revoke','action',id=1)
+   admin('remove','action',id=1)
+   assert w.config(first['id'],1)['grants']=={'trigger':['notify']}
+   assert 'app:1' in e.q('select config from versions where flow=? and v=1',first['id']).fetchone()[0]
+   restored=admin('restore',**second)
+   assert w.config(second['id'],restored['version'])['grants']=={'trigger':['notify']}
+   for flow_id in (first['id'],second['id']):
+    admin('enable',id=flow_id,enabled=True)
+    e.q('update workflows set due=1 where id=?',flow_id)
+   original=w.start
+   def fail_after_insert(workflow,actor,source):
+    result=original(workflow,actor,source)
+    if workflow['id']==first['id']:raise RuntimeError('test')
+    return result
+   w.start=fail_after_insert
+   try:w.schedule();w.schedule()
+   finally:w.start=original
+   assert e.q('select count(*) from runs where flow=?',first['id']).fetchone()[0]==0
+   assert e.q('select count(*) from runs where flow=?',second['id']).fetchone()[0]==1
   print('PASS numeric syntax and release gate')

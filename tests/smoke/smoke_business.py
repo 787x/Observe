@@ -11,7 +11,7 @@ def read(k):return requests.get(base+'dashboard',headers=h,timeout=12).json()[k]
 pw=smoke.password()
 h['X-Session']=post('login',password=pw)['token']
 name='check-'+uuid.uuid4().hex[:10]
-import os,hashlib,re,time
+import os,hashlib
 p=1;i=None;oid=None;row=None
 data=os.urandom(65536);sha=hashlib.sha256(data).hexdigest()
 url=smoke.public()+'/api/v1/1/'

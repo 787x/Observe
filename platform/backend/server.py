@@ -73,6 +73,34 @@ def check():
  f.g.sid=digest(security.session_key())
  if not sql('select 1 from sessions where id=? and until>? and zone=?',f.g.sid,time.time(),security.zone()).fetchone():f.abort(401)
  security.sensitive()
+ if r.method=='POST':validate_fields(r.endpoint,r.json)
+
+# Only numeric identifiers go through this check. Device, AI and object IDs
+# have their own string formats.
+ID_FIELDS={
+ 'access':('id','route'), 'manage':('id','p','version'),
+ 'flows':('id','p','run','version'), 'mcp_admin':('id','p','version'),
+ 'events':('p','event'), 'business':('p','c'), 'execution':('p',),
+}
+def valid_id(value):
+ return type(value) in (int,str) and bool(re.fullmatch('[0-9]{1,19}',str(value))) and 0<int(value)<2**63
+
+def validate_fields(endpoint,x):
+ for key in ID_FIELDS.get(endpoint,()):
+  if key in x and x[key] is not None and not valid_id(x[key]):f.abort(400)
+ if endpoint=='execution':
+  for key in ('batch','node'):
+   if key in x and not isinstance(x[key],str):f.abort(400)
+ if endpoint=='manage' and 'clients' in x:
+  if not isinstance(x['clients'],list) or not all(map(valid_id,x['clients'])):f.abort(400)
+ if endpoint=='execution' and x.get('op') in ('cancel','resolve') and not valid_id(x.get('id')):f.abort(400)
+ if endpoint=='business' and x.get('op') in ('edit','delete') and not valid_id(x.get('id')):f.abort(400)
+ if endpoint=='events' and 'id' in x and not isinstance(x['id'],str):f.abort(400)
+ if endpoint in ('ai_config','ai_test','ai_models'):
+  for key in ('model','provider','base_url','protocol','auth_mode','api_key','id'):
+   if key in x and not isinstance(x[key],str):f.abort(400)
+  if len(x.get('model','').strip())>128:f.abort(400)
+
 @app.get('/')
 def homepage():return f.send_file(_dist_dir/'index.html')
 @app.get('/<filename>')
@@ -113,19 +141,14 @@ def status():
 def action():
  x=f.request.json;op=x.get('op');name=str(x.get('name','')).strip();i=x.get('id')
  if op in ('issue','client','revoke','remove','drop'):
-  if not re.fullmatch('[0-9]{1,19}',str(i)) or not 0<int(i)<2**63:f.abort(400)
+  if not valid_id(i):f.abort(400)
   i=int(i)
  if op=='layout' and 'value' not in x:f.abort(400)
  if op=='confirm' and not isinstance(x.get('code'),str):f.abort(400)
  if op in ['project','client'] and not 1<=len(name)<=48:f.abort(400)
  try:
   if op=='logout':
-   sql('delete from sessions where id=?',f.g.sid)
-   if security.browser():
-    @f.after_this_request
-    def clear_session(response):
-     response.delete_cookie(security.cookie_name('sid'),secure=security.zone()=='public',httponly=True,samesite='Strict')
-     return response
+   security.logout(x.get('forget_device',False))
   elif op=='layout':put('layout',json.dumps(x['value']))
   elif op=='project':sql('insert into projects(name) values(?)',name)
   elif op=='client':

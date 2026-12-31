@@ -937,3 +937,35 @@ def test_smtp_delivery_releases_fleet_lock(monkeypatch, tmp_path):
             finally:
                 resume.set()
             result.result(timeout=3)
+
+
+def test_fleet_dns_does_not_hold_lock_or_overwrite_edits(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import fleet
+        started, resume = Event(), Event()
+        item = dict(id='remote', host='example.org', port=22, user='obs', name='old',
+                    group='test', interval=60, limits={}, enabled=True, archived=False)
+        monkeypatch.setitem(fleet.devices, 'remote', item)
+        def resolve(host, port):
+            started.set()
+            assert resume.wait(5)
+        monkeypatch.setattr(fleet, 'resolve_target', resolve)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(fleet.change, dict(item, op='save', name='new'), None)
+            try:
+                assert started.wait(3)
+                assert fleet.lock.acquire(timeout=1)
+                try:
+                    fleet.devices['remote'] = dict(item, enabled=False)
+                finally:
+                    fleet.lock.release()
+            finally:
+                resume.set()
+            with pytest.raises(ValueError, match='已更新'):
+                pending.result(timeout=3)
+        assert fleet.devices['remote']['enabled'] is False
+        assert fleet.devices['remote']['name'] == 'old'

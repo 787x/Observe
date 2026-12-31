@@ -108,9 +108,10 @@ export async function aiRequest<T = any>(path: string, body?: any, retry = true)
 
 export async function fetchAiConfig(force = false): Promise<AiConfigState> {
   if (!force && aiConfigCache.value) return aiConfigCache.value
+  const before = aiConfigCache.value
   const cfg = await aiRequest<AiConfigState>('config')
-  aiConfigCache.value = cfg
-  return cfg
+  if (aiConfigCache.value === before) aiConfigCache.value = cfg
+  return aiConfigCache.value ?? cfg
 }
 
 export const SCENE_META: Record<string, { title: string; placeholder: string; examples: string[] }> = {

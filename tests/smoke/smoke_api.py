@@ -1,5 +1,5 @@
 import smoke_config as smoke
-import requests,uuid,subprocess
+import requests,uuid
 origin=smoke.private()
 base=origin+'/api/'
 h={'Origin':origin}

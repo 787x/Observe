@@ -3,8 +3,9 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { Sparkles, RefreshCw, ExternalLink, KeyRound, Lock, Copy, Check, Trash2, Plus, PlugZap, Clock, CheckCircle2, XCircle, Edit3 } from 'lucide-vue-next'
 import { aiRequest, fetchAiConfig, aiConfigCache, REASONING_LABELS, type AiConfigState, type AiSavedConfig, type AiMonitorConfig } from './aiApi'
 import AiConfigAssist from './AiConfigAssist.vue'
+import {applyHealth} from './aiHealth'
 
-const cfg = ref<AiConfigState | null>(null)
+const cfg = aiConfigCache
 const editingId = ref('')
 const form = ref({
   name: '',
@@ -153,7 +154,6 @@ function applyPreset(pid: string) {
 async function init() {
   try {
     const data = await fetchAiConfig(true)
-    cfg.value = data
     syncMonitorFromCfg(data)
     const active = data.configs.find(c => c.id === data.active_id) || data.configs[0]
     if (active) editConfig(active)
@@ -194,7 +194,7 @@ async function fetchModels() {
 }
 
 async function testFormConnection() {
-  const version = revision
+  const version = revision, rows = rowRevision
   testState.value = 'testing'
   testErr.value = ''
   testMs.value = 0
@@ -209,10 +209,7 @@ async function testFormConnection() {
       api_key: form.value.api_key.trim() || undefined,
     })
     if (version !== revision) return
-    if (res.config) {
-      cfg.value = res.config
-      aiConfigCache.value = res.config
-    }
+    if (rows === rowRevision && res.config) applyHealth(cfg.value, res.config, [editingId.value])
     testMs.value = res.ms || 0
     if (res.ok) {
       testState.value = 'ok'
@@ -235,10 +232,7 @@ async function testSavedRow(item: AiSavedConfig) {
       id: item.id,
     })
     if (rows !== rowRevision) return
-    if (res.config) {
-      cfg.value = res.config
-      aiConfigCache.value = res.config
-    }
+    if (res.config) applyHealth(cfg.value, res.config, [item.id])
     rowTestState.value = {
       ...rowTestState.value,
       [item.id]: { status: res.ok ? 'ok' : 'fail', ms: res.ms, error: res.error },
@@ -277,7 +271,6 @@ async function save(setActive = false) {
       set_active: setActive || !cfg.value?.configs?.length,
     })
     cfg.value = res
-    aiConfigCache.value = res
     resetRows()
     if (version !== revision) return
     savingKey = true
@@ -305,7 +298,7 @@ async function activate(item: AiSavedConfig) {
   try {
     const res = await aiRequest<AiConfigState>('config', { op: 'activate', id: item.id })
     cfg.value = res
-    aiConfigCache.value = res
+    resetRows()
     msg.value = `已切换当前模型为「${item.name}」`
   } catch (e: any) {
     err.value = e?.message || '切换失败'
@@ -322,7 +315,7 @@ async function removeConfig(item: AiSavedConfig) {
   try {
     const res = await aiRequest<AiConfigState>('config', { op: 'delete', id: item.id })
     cfg.value = res
-    aiConfigCache.value = res
+    resetRows()
     if (editingId.value === item.id) {
       const next = res.configs[0]
       if (next) editConfig(next)
@@ -345,9 +338,8 @@ async function clearKey() {
   try {
     const res = await aiRequest<AiConfigState>('config', { op: 'clear_key', id: editingId.value })
     cfg.value = res
-    aiConfigCache.value = res
-    testState.value = 'idle'
     resetRows()
+    testState.value = 'idle'
     msg.value = '已清除该配置的 API Key'
   } catch (e: any) {
     err.value = e?.message || '清除密钥失败'
@@ -380,7 +372,7 @@ async function saveMonitor() {
       },
     })
     cfg.value = res
-    aiConfigCache.value = res
+    resetRows()
     syncMonitorFromCfg(res)
     monMsg.value = '定时自动检测设置已保存'
   } catch (e: any) {
@@ -391,6 +383,7 @@ async function saveMonitor() {
 }
 
 async function runBatchTest() {
+  const rows = rowRevision
   batchTesting.value = true
   monMsg.value = ''
   monErr.value = ''
@@ -398,10 +391,8 @@ async function runBatchTest() {
     const res = await aiRequest<{ results: { id: string; name: string; ok: boolean; ms: number; error: string }[]; config: AiConfigState }>('test', {
       op: 'run_all',
     })
-    if (res.config) {
-      cfg.value = res.config
-      aiConfigCache.value = res.config
-    }
+    if (rows !== rowRevision) return
+    if (res.config) applyHealth(cfg.value, res.config, res.results.map(row => row.id))
     resetRows()
     const okCount = res.results.filter(r => r.ok).length
     const failCount = res.results.length - okCount
@@ -409,7 +400,7 @@ async function runBatchTest() {
       ? `检测完成：${okCount} 项通过，${failCount} 项失败`
       : '没有已就绪的待测模型配置'
   } catch (e: any) {
-    monErr.value = e?.message || '批量检测失败'
+    if (rows === rowRevision) monErr.value = e?.message || '批量检测失败'
   } finally {
     batchTesting.value = false
   }
