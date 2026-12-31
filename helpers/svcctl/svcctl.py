@@ -121,13 +121,39 @@ def protected_unit(unit, info):
             or any(is_protected('systemd', name) for name in [unit, canonical, *names]))
 
 
-def control_target(kind, target):
-    if is_protected(kind, target):
+def automatic_container(info):
+    labels = (info.get('Config') or {}).get('Labels') or {}
+    projects = cfg_env.env.get('OBSERVE_COMPOSE_PROJECTS', '').split(',')
+    project = labels.get('com.docker.compose.project')
+    host = info.get('HostConfig') or {}
+    return bool((cfg_env.personal('DOCKER_AUTO') or (project and project in projects))
+                and host.get('Privileged') is False and not host.get('CapAdd')
+                and not host.get('Devices') and host.get('PidMode') != 'host'
+                and not any(m.get('Source','').endswith('/docker.sock') for m in info.get('Mounts', [])))
+
+
+def control_target(kind, target, logs=False):
+    log_key = 'LOG_UNITS' if kind == 'systemd' else 'LOG_CONTAINERS'
+    log_grant = logs and target in cfg_env.env.get('OBSERVE_' + log_key, '').split(',')
+    restricted = is_protected(kind, target) and not log_grant
+    if restricted and kind == 'docker':
+        if not (cfg_env.personal('DOCKER_AUTO') or cfg_env.env.get('OBSERVE_COMPOSE_PROJECTS')):
+            return None
+        rc, out, _ = run_cmd(['docker','container','inspect','--',target], timeout=6)
+        if rc:
+            return None
+        info = json.loads(out)[0]
+        if (info.get('Name') == '/' + target and automatic_container(info)
+                and re.fullmatch('[a-f0-9]{64}', info.get('Id',''))):
+            return info['Id']
+        return None
+    if restricted:
         return None
     if kind == 'systemd':
         rc, out, _ = run_cmd(['systemctl', 'show', '--property=Id,Names,LoadState', '--', target], timeout=6)
         info = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
-        if not rc and not protected_unit(target, info):
+        if not rc and (not protected_unit(target, info) or
+                       (log_grant and info.get('Id') == target and info.get('LoadState') == 'loaded')):
             return info['Id']
     else:
         # Bind authorization to the exact container name and act on the immutable ID.
@@ -412,7 +438,7 @@ def inspect_docker(name, ports_by_pid, proxies):
         started=st.get('StartedAt', '') if running else '',
         ports=ports,
         suggested_links=infer_links(ports, proxies),
-        protected=is_protected('docker', name) or c.get('Name') != '/' + name,
+        protected=(is_protected('docker', name) and not automatic_container(c)) or c.get('Name') != '/' + name,
     )
 
 
@@ -525,7 +551,7 @@ def handle(req):
 
     if op not in ('logs', 'start', 'stop', 'restart', 'enable', 'disable'):
         return dict(ok=False, code=400, error='invalid operation')
-    resolved = control_target(kind, target)
+    resolved = control_target(kind, target, op == 'logs')
     if not resolved:
         return dict(ok=False, code=403, error='protected or unresolved service')
     if op == 'logs':

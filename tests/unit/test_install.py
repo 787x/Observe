@@ -43,6 +43,24 @@ class InstallTests(unittest.TestCase):
         d.prepare_files(dest,c,state)
         return dest,state
 
+    def test_personal_settings_and_key_manifest(self):
+        d=self.d
+        dest,_=self.prepare(SECURITY_PROFILE='personal',LOG_UNITS='ssh.service',AI_NETWORKS='10.0.0.0/8')
+        managed=dest/'managed'
+        network=d.read_env(managed/'network.env')
+        self.assertEqual(network['SECURITY_PROFILE'],'personal')
+        self.assertEqual(network['LOG_UNITS'],'ssh.service')
+        self.assertNotIn('AI_NETWORKS',network)
+        self.assertIn('AI_NETWORKS',d.read_env(managed/'runtime.env'))
+        for bad in [dict(SECURITY_PROFILE='bad'),dict(AI_RESPONSE_MIB='999'),dict(SSH_NETWORKS='bad')]:
+            with self.assertRaises(ValueError):d.validate_policy(bad)
+        key=self.base/'store-key'
+        key.write_text('a'*64)
+        manifest=self.base/'manifest'
+        manifest.write_text(d.check_key(managed,self.base))
+        key.write_text('b'*64)
+        with self.assertRaises(ValueError):d.check_key(managed,self.base,manifest)
+
     def test_profiles(self):
         dest,state = self.prepare()
         unit=(dest/'managed/observe-v2.service').read_text(encoding='utf8')

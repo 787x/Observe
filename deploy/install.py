@@ -80,6 +80,73 @@ def ask(msg, default):
     return input(f'{msg} [{default}] ').strip() or default
 
 
+def validate_policy(c):
+    require(c.get('SECURITY_PROFILE','strict') in ('strict','personal'),'无效安全模式')
+    for key in ('DOCKER_AUTO','AI_LOCAL','AI_LAN','SSH_LAN','AI_GZIP','AI_REUSE'):
+        require(key not in c or c[key] in ('0','1'),key+' 只能为 0 或 1')
+    for key,maximum in [('TOKEN_LIMIT',100000),('OAUTH_SOURCE_RPM',60000),('MAX_RPM',60000),('AI_RESPONSE_MIB',16)]:
+        if key in c:
+            require(1<=int(c[key])<=maximum,key+' 超出范围')
+    for key in ('SSH_NETWORKS','AI_NETWORKS'):
+        for cidr in filter(None,c.get(key,'').split(',')):
+            ipaddress.ip_network(cidr)
+    if c.get('AI_PROXY'):
+        proxy=urlsplit(c['AI_PROXY'])
+        require(proxy.scheme in ('http','https') and proxy.hostname and proxy.port!=0
+                and proxy.username is None and proxy.path in ('','/') and not proxy.query and not proxy.fragment,
+                'AI_PROXY 需要无凭据的 HTTP(S) 代理地址')
+
+
+def check_key(managed,credentials,manifest=None):
+    unit=managed/'observe-v2.service'
+    key=credentials/'store-key'
+    required=unit.exists() and 'store-key:' in unit.read_text()
+    if not required and not (manifest and manifest.exists()):
+        return
+    require(not key.is_symlink() and key.is_file(),'缺失密钥，需配套恢复凭据')
+    value=key.read_text().strip()
+    require(re.fullmatch('[a-fA-F0-9]{64}',value),'主密钥格式错误')
+    fingerprint=hashlib.sha256(bytes.fromhex(value)).hexdigest()
+    if manifest and manifest.exists():
+        require(manifest.read_text().strip()==fingerprint,'快照主密钥不匹配，停止恢复')
+    return fingerprint
+
+
+def compatibility(c,old):
+    import sqlite3
+    from contextlib import closing
+    print('安全模式',c['SECURITY_PROFILE'],'· 设备令牌默认只写，读取需在应用授权中单独开启')
+    if c['SECURITY_PROFILE']=='personal':
+        print('请确认允许普通容器控制和内网访问，必要时通过单项配置收窄范围')
+    if not old:
+        return
+    check_key(CURRENT/'managed',ETC/'credentials')
+    # No DNS, external calls or secret material in the report.
+    for part,path,filename in zip(USERS,old['paths'],('metrics.db','platform.db')):
+        db=Path(path)/filename
+        if part not in old['parts'] or not db.is_file() or db.is_symlink():
+            continue
+        try:
+            with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
+                tables={row[0] for row in conn.execute("select name from sqlite_master where type='table'")}
+                if 'managed_services' in tables:
+                    names=[r[0] for r in conn.execute("select target from managed_services where kind='docker'")]
+                    print('需核对自动授权或项目范围的容器',sum(n not in c.get('MANAGED_CONTAINERS','').split(',') for n in names))
+                if 'permissions' in tables:
+                    print('未开启监控读取的设备应用',sum(d.get('method')=='device' and not d.get('device_read')
+                          for d in (json.loads(r[0]) for r in conn.execute('select config from permissions'))))
+                if 'devices' in tables:
+                    print('需核对 SSH 地址和端口的非静态设备',sum(not d.get('legacy') and bool(d.get('host'))
+                          for d in (json.loads(r[0]) for r in conn.execute('select value from devices'))))
+                if 'prefs' in tables:
+                    row=conn.execute("select v from prefs where k='ai_config'").fetchone()
+                    if row:
+                        ai=json.loads(row[0])
+                        print('需核对网络范围和代理的 AI 配置',len(ai.get('configs',ai.get('profiles',{}))))
+        except (sqlite3.Error,ValueError,TypeError,AttributeError):
+            print('未能检查',filename,'请手动核对配置')
+
+
 def configure(args, old):
     saved = ETC/'observe.env'
     source = args.config or (saved if old else SRC/'.env')
@@ -109,6 +176,7 @@ def configure(args, old):
                     else:
                         c['ACME_EMAIL'] = ask("同意 Let's Encrypt 服务条款后输入联系邮箱",'')
     profile = 'minimal' if args.minimal else c.get('PROFILE','standard')
+    validate_policy(c)
     require(profile in PROFILES, '无效安装模式')
     parts = set(PROFILES[profile])
     if profile=='custom':
@@ -270,7 +338,8 @@ def prepare_files(release, c, state):
         active['PRIVATE_ORIGIN']=''
     write(files/'runtime.env',env_text(active,True))
     write(files/'network.env',env_text({k:v for k,v in active.items() if k in
-          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT','MANAGED_CONTAINERS')},True))
+          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT','MANAGED_CONTAINERS','SECURITY_PROFILE','DOCKER_AUTO',
+           'COMPOSE_PROJECTS','LOG_UNITS','LOG_CONTAINERS')},True))
     write(files/'runner.env',env_text({'AGENT_ENDPOINT':c['AGENT_ENDPOINT']},True))
     groups={'history':'observe-history','numeric':'observe-work','svcctl':'observe-svcctl'}
     extra=' '.join(g for k,g in groups.items() if k in parts)
@@ -497,11 +566,15 @@ def snapshot(release, state):
             run('cp','-a','--reflink=auto',p,dest/part)
     run('cp','-a',ETC/'credentials',dest/'credentials')
     run('cp','-a',release/'managed',dest/'managed')
+    fingerprint=check_key(dest/'managed',dest/'credentials')
+    if fingerprint:
+        write(dest/'key.sha256',fingerprint)
     write(dest/'release',release.name)
     return dest
 
 
 def restore(backup,state):
+    check_key(backup/'managed',backup/'credentials',backup/'key.sha256')
     pairs=[(backup/part,Path(p)) for part,p in zip(USERS,state['paths']) if part in state['parts']]
     pairs.append((backup/'credentials',ETC/'credentials'))
     release=(backup/'release').read_text()
@@ -686,7 +759,7 @@ def main():
     parser=argparse.ArgumentParser(description='Observe 安装、升级与回滚')
     parser.add_argument('--non-interactive',action='store_true')
     parser.add_argument('--config',type=Path)
-    parser.add_argument('--check',action='store_true',help='只检查配置、旧部署与组件，不修改系统')
+    parser.add_argument('--check','--compat-check',action='store_true',help='只检查配置、旧部署与组件，不修改系统')
     parser.add_argument('--yes',action='store_true',help='确认回滚并覆盖当前数据')
     actions=parser.add_mutually_exclusive_group()
     actions.add_argument('--minimal',action='store_true')
@@ -713,6 +786,7 @@ def main():
         backup=copies[0]
         target=RELEASES/(backup/'release').read_text()
         require(target.parent==RELEASES and target.is_dir(),'找不到对应版本')
+        check_key(backup/'managed',backup/'credentials',backup/'key.sha256')
         proposed=load(target)
         conflicts(old,proposed)
         print('回滚到',target.name,'将覆盖数据库，丢失备份后的写入。')
@@ -725,6 +799,7 @@ def main():
         return
     c,state=configure(args,old)
     conflicts(old,state)
+    compatibility(c,old)
     preflight(c,state,old)
     print('组件：',','.join(state['parts']),'入口：',state['mode'])
     if args.check:
