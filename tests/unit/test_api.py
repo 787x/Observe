@@ -68,6 +68,10 @@ if __name__ == '__main__':
     assert c.post('/api/oauth/token',data={'grant_type':'client_credentials'},headers={'Authorization':'Basic '+base64.b64encode(('1:'+key).encode()).decode()}).status_code==429
    elif method=='key':token=key
    else:token=post('access',op=method,id=1,route=route['id'])['secret'].split('/')[-1]
+   if method=='hmac':
+    with server.app.app_context():
+     stored=server.sql('select key from signing where c=1').fetchone()[0]
+     assert stored.startswith('sealed:v1:') and token not in stored
    def headers(url):
     if method=='device':return {'X-Device-Token':token}
     if method!='hmac':return {'Authorization':'Bearer '+token}

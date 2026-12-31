@@ -9,7 +9,7 @@ awk '{print "uptime",int($1)}' /proc/uptime
 awk '{print "load",$1,$2,$3,$4}' /proc/loadavg
 dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++)if($i=="dev")print $(i+1)}')
 dev=${OBSERVE_INTERFACE:-$dev}
-[ -n "$dev" ] && echo net "$dev" $(cat /sys/class/net/$dev/statistics/rx_bytes) $(cat /sys/class/net/$dev/statistics/tx_bytes)
+[ -n "$dev" ] && echo net "$dev" $(cat /sys/class/net/"$dev"/statistics/rx_bytes) $(cat /sys/class/net/"$dev"/statistics/tx_bytes)
 for f in /sys/class/thermal/thermal_zone*/temp; do [ -r "$f" ] && echo temp $(cat "$f"); done
 df -Pk / /vol[1-9] /vol[1-9][0-9] | awk '$6=="/" || $6~/^\/vol[0-9]+$/{print "disk",$6,$2,$3,$5}'
 [ -r /tmp/dhcp.leases ] && echo leases $(wc -l </tmp/dhcp.leases)
@@ -30,7 +30,8 @@ python3 - <<'PY'
 import subprocess as sp,glob,json,re
 def run(*args):
  return sp.run(['sudo','-n',*args],stdout=sp.PIPE,text=True,timeout=4).stdout
-z=run('/usr/sbin/zpool','status','-LP')
+try:z=run('/usr/sbin/zpool','status','-LP')
+except (OSError,sp.TimeoutExpired):z=''
 for block in z.split('pool:')[1:]:
  def field(k):return next((r.strip().split(':',1)[1].strip() for r in block.splitlines() if r.strip().startswith(k+':')),'')
  print('pool',json.dumps(dict(pool=block.split()[0],status=field('state'),scan=field('scan'),errors=field('errors'),devices=re.findall(r'/dev/\S+',block),counts=next((r.split()[2:5] for r in block.splitlines() if r.strip().startswith(block.split()[0]+' ')),[]))))
@@ -58,12 +59,16 @@ PY
 fi
 iface=${OBSERVE_IPV6_INTERFACE:-$dev}
 set -f
+batch=0
 for entry in ${OBSERVE_PING_TARGETS:-}; do
  key=${entry%%=*}
  host=${entry#*=}
  case "$host" in -*|'') continue;; esac
- ping -c 4 -i 1 -W 1 "$host" | awk -v key="$key" '/time=/{sub(/.*time=/,"");s+=$1;n++} /packets transmitted/{print "link",key,$1,n+0,(n?s/n:0)}'
+ ping -c 4 -i 1 -W 1 "$host" | awk -v key="$key" '/time=/{sub(/.*time=/,"");s+=$1;n++} /packets transmitted/{print "link",key,$1,n+0,(n?s/n:0)}' &
+ batch=$((batch+1))
+ if [ "$batch" -ge 8 ]; then wait; batch=0; fi
 done
+wait
 if [ -n "$iface" ]; then
  ip -6 -o addr show dev "$iface" scope global | awk '$4~/^[23]/ && !/deprecated|tentative/ {split($4,z,"/"); print "global6",z[1]}'
 fi

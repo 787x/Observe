@@ -1,11 +1,32 @@
 """SQLite adapter and portable, credential-free table exports."""
 import sqlite3,json,sys
+from functools import wraps
+from contextlib import closing
 from pathlib import Path
 
 def connect(path='business.db'):
  c=sqlite3.connect(path,isolation_level=None,timeout=8)
  c.row_factory=sqlite3.Row
  return c
+
+def rollback_on_error(database):
+ # A caller (notably MCP) can catch HTTPException before Flask tears down the request.
+ def decorate(fn):
+  @wraps(fn)
+  def wrapped(*args,**kwargs):
+   connection=database()
+   owned=not connection.in_transaction
+   try:
+    return fn(*args,**kwargs)
+   except BaseException:
+    if owned and connection.in_transaction:connection.rollback()
+    raise
+  return wrapped
+ return decorate
+
+def backup(connection,destination):
+ with closing(sqlite3.connect(destination)) as target:
+  connection.backup(target)
 
 def export_tables(c,out):
  c.execute('begin')
@@ -35,5 +56,5 @@ def restore_empty(c,source):
 if __name__=='__main__':
  import os
  os.umask(0o077)
- db=connect(sys.argv[1])
- with Path(sys.argv[2]).open('x',encoding='utf8') as out:export_tables(db,out)
+ with closing(connect(sys.argv[1])) as db:
+  with Path(sys.argv[2]).open('x',encoding='utf8') as out:export_tables(db,out)

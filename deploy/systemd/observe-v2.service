@@ -3,6 +3,11 @@ Description=Observe platform
 After=network.target observe.service
 Requires=observe.service
 [Service]
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
 User=observe-platform
 EnvironmentFile=/etc/observe/runtime.env
 Environment=OBSERVE_WORKERS=1

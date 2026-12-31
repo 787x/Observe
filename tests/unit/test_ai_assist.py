@@ -346,6 +346,16 @@ if __name__ == '__main__':
             rt_all = c.post('/api/ai/test', json=dict(op='run_all'), headers=h)
             assert rt_all.status_code == 200 and len(rt_all.json['results']) == 1
 
+        # A monitor response must not revert edits made while the request was in flight.
+        def edit_during_probe(profile):
+            current = ai_assist._load_raw_config()
+            ai_assist._find_config(current, profile['id'])['name'] = 'edited during check'
+            ai_assist._save_raw_config(current)
+            return True, 20, ''
+        with server.app.app_context(), patch.object(ai_assist, 'test_profile_connection', side_effect=edit_during_probe):
+            assert ai_assist.run_scheduled_checks(force=True)
+            assert ai_assist._find_config(ai_assist._load_raw_config(), ds_id)['name'] == 'edited during check'
+
         # 9d. Deleting active config falls back active_id to remaining config
         r_del_active = c.post('/api/ai/config', json=dict(op='delete', id=ds_id), headers=h)
         assert r_del_active.status_code == 200

@@ -1,9 +1,11 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 """Application credentials and read grants. Persist only token digests."""
-import security
+import security,vault
 import flask as f, secrets,time,hmac,json,re
-def init(ns):
- globals().update({k:ns[k] for k in ['app','sql','rows','db','digest','log']})
+def init(app, _sql, _rows, _db, _digest, _log):
+ global sql, rows, db, digest, log
+ sql, rows, db, digest, log = _sql, _rows, _db, _digest, _log
  with app.app_context():
   db().executescript("""
   create table if not exists api_budget(bucket text,t integer);
@@ -16,6 +18,7 @@ def init(ns):
   create index if not exists token_owner on tokens(c,kind);
   create index if not exists token_expiry on tokens(expires);
   """)
+  vault.migrate(db(),'signing')
  app.add_url_rule('/api/oauth/token','oauth',oauth,methods=['POST'])
  app.add_url_rule('/api/access','access',manage,methods=['POST'])
 def settings(i):
@@ -29,6 +32,7 @@ def mint(c,kind,ttl,route=0,version=0):
             digest(key),c['id'],c['digest'],kind,route,version,now+ttl,c['id'],kind,c['digest']).rowcount:
   f.abort(429)
  return key
+@rollback_on_error(lambda:db())
 def manage():
  x=f.request.json;op=x.get('op')
  db().execute('begin immediate')
@@ -51,7 +55,7 @@ def manage():
    out=dict(secret=mint(c,'device',86400*90))
   elif op=='hmac' and method=='hmac':
    k=secrets.token_urlsafe(32)
-   sql('insert or replace into signing values(?,?,?)',i,c['digest'],k)
+   sql('insert or replace into signing values(?,?,?)',i,c['digest'],vault.seal(k,f'signing:{i}'))
    out=dict(secret=k)
   elif op=='link':
    r=sql('select * from routes where id=? and active=1 and p=?',x.get('route'),c['p']).fetchone()
@@ -96,7 +100,7 @@ def identify(route=0,version=0):
   ts=h.get('X-Time','');nonce=h.get('X-Nonce','')
   if not c or settings(c['id'])['method']!='hmac' or not re.fullmatch('[0-9]{10}',ts) or abs(time.time()-int(ts))>120 or not re.fullmatch('[a-zA-Z0-9_-]{16,80}',nonce):f.abort(401)
   msg=b'\n'.join([req.method.encode(),req.path.encode(),req.query_string,ts.encode(),nonce.encode(),req.get_data()])
-  if not re.fullmatch('[0-9a-f]{64}',sig) or not hmac.compare_digest(hmac.digest(c['signing_key'].encode(),msg,'sha256').hex(),sig):f.abort(401)
+  if not re.fullmatch('[0-9a-f]{64}',sig) or not hmac.compare_digest(hmac.digest(vault.reveal(c['signing_key'],'signing:'+str(c['id'])).encode(),msg,'sha256').hex(),sig):f.abort(401)
   sql('delete from nonces where t<?',time.time()-250)
   if not sql('insert or ignore into nonces values(?,?)',str(c['id'])+':'+nonce,int(time.time())).rowcount:f.abort(401)
   f.g.kind='hmac'

@@ -22,8 +22,9 @@ if op=='put':
 try:fd=os.open(key,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
 except FileNotFoundError:sys.exit(0 if op=='delete' else 3)
 if not stat.S_ISREG(os.fstat(fd).st_mode):sys.exit(4)
+if op=='delete':
+ os.close(fd);os.unlink(key);sys.exit(0)
 with os.fdopen(fd,'rb') as file:data=file.read(8388609)
 if not valid(data):sys.exit(5)
 if op=='get':sys.stdout.buffer.write(data)
-elif op=='delete':os.unlink(key)
 else:print(checksum)

@@ -3,5 +3,12 @@ Description=Renew Observe certificate
 After=network-online.target
 OnFailure=observe-renew-alert.service
 [Service]
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
 Type=oneshot
 ExecStart=/etc/observe/acme/bin/certbot renew --cert-name observe-@HOST@ --quiet --deploy-hook "/usr/sbin/nginx -t && /usr/bin/systemctl reload nginx"

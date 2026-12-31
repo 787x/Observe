@@ -92,7 +92,7 @@ jobs:
         run: |
           pip install --quiet pip-audit
           # CVE-2026-137940 (pillow via qrcode[pil]) currently has no upstream fix version; remove once patched.
-          pip-audit -r collector/requirements.txt -r platform/backend/requirements.txt \
+          pip-audit -r deploy/python-constraints.txt \
             --ignore-vuln CVE-2026-137940
 
       - name: Set up Node.js

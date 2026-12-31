@@ -41,6 +41,7 @@ if __name__ == '__main__':
   print('CRUD, type, filter, permissions PASS')
   online=False;blobs={}
   def nas(op,key,data):
+   assert not objects.lock.locked()
    if not online:raise IOError()
    if op=='put':blobs[key]=data
    if op=='get':return blobs[key]
@@ -59,6 +60,8 @@ if __name__ == '__main__':
   with server.app.app_context():
    business.q('update objects set next=1');objects.tick()
    assert business.q("select count(*) from objects where state='ready'").fetchone()[0]==2
+   assert business.q('select bytes from local_usage').fetchone()[0]==0
+   assert not business.q("select 1 from objects where local is not null or copies like '%ecs%'").fetchone()
   assert c.get(url+'/'+r.json['id'],headers=auth).data==b'x'*50000
   blobs[r.json['id']+'-'+r.json['sha']]=b'bad'
   assert c.get(url+'/'+r.json['id'],headers=auth).status_code==503
@@ -101,3 +104,21 @@ if __name__ == '__main__':
    copy=io.StringIO();repository.export_tables(dest,copy);assert copy.getvalue()==out.getvalue()
    assert key not in out.getvalue()
   print('portable schema and rows PASS')
+  from werkzeug.exceptions import BadRequest
+  import sqlite3
+  with server.app.app_context():
+   try:business.operate(1,'sensors','POST',None,{}, {})
+   except BadRequest:pass
+   else:raise AssertionError()
+   assert not business.db().in_transaction
+   with contextlib.closing(sqlite3.connect('business.db',timeout=0)) as second:
+    second.execute('begin immediate');second.rollback()
+  post(op='s3',p=1,bucket='unit-test',region='us-east-1',access='demo',secret='unit-secret')
+  with server.app.app_context():
+   raw=business.q('select config from cloud').fetchone()[0]
+   assert raw.startswith('sealed:v1:') and 'unit-secret' not in raw
+  post('action',op='revoke',id=1)
+  post('action',op='remove',id=1)
+  with server.app.app_context():
+   assert not business.q('select 1 from objects where c=1 and (expires!=1 or local is not null)').fetchone()
+   assert not business.q('select 1 from buckets where c=1').fetchone()

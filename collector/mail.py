@@ -1,6 +1,6 @@
 """Run on ECS as observe, from /var/lib/observe."""
 import getpass
-from observe import send, config, save_settings
+from mail_config import send, config, save_settings
 cfg=config()
 m=cfg['smtp']
 def save():save_settings(cfg)

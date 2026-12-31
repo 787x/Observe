@@ -15,8 +15,9 @@ USER_ID = b'observe-admin'
 RP_NAME = 'Observe'
 VALID_TRANSPORTS = {t.value: t for t in AuthenticatorTransport}
 
-def init(ns):
- globals().update({k: ns[k] for k in ['app', 'db', 'sql', 'rows', 'digest']})
+def init(app, _db, _sql, _rows, _digest):
+ global db, sql, rows, digest
+ db, sql, rows, digest = _db, _sql, _rows, _digest
  with app.app_context():
   db().executescript("""
   create table if not exists passkeys(

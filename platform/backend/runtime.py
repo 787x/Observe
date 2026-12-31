@@ -18,6 +18,7 @@ def calculate(source,x):
 def init(app,serve):
  q('''create table if not exists artifacts(flow integer,v integer,source text,probe real,expected real,primary key(flow,v))''')
  q('''create table if not exists services(flow integer primary key,active integer,prior integer,owner integer,updated integer)''')
+ q('create table if not exists deployment_history(owner integer primary key,prior integer)')
  if serve:
   class Handler(BaseHTTPRequestHandler):
    def log_message(self,*args):pass
@@ -49,6 +50,7 @@ def deploy(r,s):
  old=q('select * from services where flow=?',i).fetchone()
  if old and old['owner']:raise ValueError()
  q('insert or ignore into artifacts values(?,?,?,?,?)',i,v,s['source'],s['probe'],s['expected'])
+ q('insert or replace into deployment_history values(?,?)',r['id'],old['prior'] if old else None)
  q('insert or replace into services values(?,?,?,?,?)',i,v,old['active'] if old else None,r['id'],now())
 def probe(i,v):
  c=http.client.HTTPConnection('127.0.0.1',RUNTIME_PORT,timeout=5)
@@ -60,10 +62,11 @@ def probe(i,v):
   return body['result']
  finally:c.close()
 def settle(r,success):
+ saved=q('delete from deployment_history where owner=? returning prior',r['id']).fetchone()
  if success:
   q('update services set owner=null where flow=? and owner=?',r['flow'],r['id'])
   return False
- return bool(q('update services set active=prior,prior=null,owner=null,updated=? where flow=? and owner=?',now(),r['flow'],r['id']).rowcount)
+ return bool(q('update services set active=prior,prior=?,owner=null,updated=? where flow=? and owner=?',saved[0] if saved else None,now(),r['flow'],r['id']).rowcount)
 def revert(i):
  if not q('update services set active=prior,prior=active,updated=? where flow=? and owner is null and prior is not null',now(),i).rowcount:
   import flask

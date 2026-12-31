@@ -116,6 +116,14 @@ if __name__ == '__main__':
   assert run2['duplicate'] and run2['id']==run1['id']
   st=rpc('/mcp/auto',k_op,'tools/call',dict(name='status',arguments=dict(run=run1['id']))).json['result']['structuredContent']
   assert st['id']==run1['id']
+  # A handled tool error must release business.db before the enclosing context exits.
+  import business,sqlite3
+  with server.app.app_context():
+   bad=rpc('/mcp/auto',k_op,'tools/call',dict(name='insert',arguments=dict(table='sensors',record={})))
+   assert bad.json['result']['isError']
+   assert not business.db().in_transaction
+   with contextlib.closing(sqlite3.connect('business.db',timeout=0)) as other:
+    other.execute('begin immediate');other.rollback()
   # Rollback: disable instance blocks MCP but keeps business REST API intact
   admin('mcp-admin','save',p=1,id=inst_rw['id'],version=2,slug='auto',rpm=30,enabled=False,methods=['key'],grants={})
   assert rpc('/mcp/auto',k_op,'ping').status_code==403

@@ -112,7 +112,12 @@ def lookup(entry):
 
 
 def collect(k, d):
-    target = {str(ipaddress.IPv6Address(x)) for x in d.get('global6', [])}
+    target = set()
+    for value in d.get('global6', []):
+        try:
+            target.add(str(ipaddress.IPv6Address(value)))
+        except (ValueError, TypeError):
+            continue
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         d['dns'] = list(pool.map(lookup, records[k].items()))
     if d.get('ok'):

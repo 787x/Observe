@@ -2,12 +2,19 @@ limit_req_zone $binary_remote_addr zone=observe_login:1m rate=6r/m;
 limit_req_zone $binary_remote_addr zone=observe_web:2m rate=12r/s;
 server {
  listen 80;
+ server_tokens off;
  server_name @HOST@;
  location ^~ /.well-known/acme-challenge/ { root /var/www/observe-acme; }
  location / { return 308 https://@HOST@$request_uri; }
 }
 server {
  listen 443 ssl;
+ server_tokens off;
+ add_header Strict-Transport-Security "max-age=15552000" always;
+ add_header X-Content-Type-Options nosniff always;
+ add_header X-Frame-Options DENY always;
+ proxy_hide_header X-Frame-Options;
+ proxy_hide_header X-Content-Type-Options;
  server_name @HOST@;
  ssl_certificate @CERT@;
  ssl_certificate_key @KEY@;

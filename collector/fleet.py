@@ -1,14 +1,17 @@
 import json,subprocess as sp,threading,uuid,re,ipaddress
 from pathlib import Path
+from contextlib import closing
 import schedule
 import socket
 import observe_config as cfg_env
 lock=threading.RLock()
 devices={}
-def init(db,hosts,names):
- global connect
+live_state={}
+def init(db,hosts,names,state=None):
+ global connect,live_state
+ if state is not None:live_state=state
  connect=db
- with db() as c:
+ with closing(db()) as c,c:
   c.execute('create table if not exists devices(id text primary key, value text)')
   for k,t in hosts.items():
    u,_,ip=t.partition('@')
@@ -19,7 +22,7 @@ def init(db,hosts,names):
    item['schedule']=schedule.normalize_schedule(item)
    devices[k]=item
 def save(d):
- with connect() as c:c.execute('insert or replace into devices values(?,?)',(d['id'],json.dumps(d)))
+ with closing(connect()) as c,c:c.execute('insert or replace into devices values(?,?)',(d['id'],json.dumps(d)))
  devices[d['id']]=d
 def target(d):return d['user']+'@'+d['host'] if d['host'] else ''
 def resolve_target(host,port):
@@ -110,7 +113,11 @@ def change(x,reader):
    Path(k+'.hosts').unlink(missing_ok=True)
    return dict(ok=True)
   elif op=='test':
-   _,sample=reader(k,True)
+   before=devices[k]
+   lock.release()
+   try:_,sample=reader(k,True)
+   finally:lock.acquire()
+   if devices.get(k) is not before:raise ValueError('设备配置已更新，请重新测试')
    if not sample['ok']:raise ValueError('连接或采集失败，请检查地址、端口、主机密钥及脚本授权')
    d['verified']=True
    known='known_hosts' if d.get('legacy') else k+'.hosts'
@@ -127,9 +134,12 @@ def change(x,reader):
   elif op=='archive' and k!='ecs':d.update(archived=True,enabled=False)
   elif op=='restore':d.update(archived=False,enabled=False)
   elif op=='purge' and d.get('archived') and not d.get('legacy'):
-   with connect() as c:
-    for table in ('samples','state','events','traffic'):c.execute('delete from '+table+' where k=?',(k,))
+   with closing(connect()) as c,c:
+    for mail_id in live_state.get(k,{}).get('alert_mail',{}).values():
+     c.execute('delete from queue where mail_id=?',(mail_id,))
+    for table in ('samples','state','events','traffic','heartbeats'):c.execute('delete from '+table+' where k=?',(k,))
     c.execute('delete from devices where id=?',(k,))
+   live_state.pop(k,None)
    del devices[k]
    for suffix in ('','.pub','.hosts'):Path(k+suffix).unlink(missing_ok=True)
    return dict(ok=True)

@@ -17,6 +17,8 @@ assert list(data['devices']) == ['ecs']
 assert not data['links'] and not observe.ddns.records and not data['mail']
 import server, execution, services, observe_config
 assert not observe_config.NAS and not execution.SSH and not observe_config.PUBLIC
+assert server.app.url_map.bind('localhost').match('/')[0]=='homepage'
+assert server.app.url_map.bind('localhost').match('/api/home')[0]=='home_api'
 with server.app.app_context():
     assert server.sql('select count(*) from managed_services').fetchone()[0] == 0
     assert execution.q('select count(*) from nodes').fetchone()[0] == 1

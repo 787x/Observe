@@ -1,6 +1,7 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 """Stateless Streamable HTTP MCP, JSON responses and project-scoped instances."""
-import flask as f,json,re,hashlib,time,math
+import flask as f,json,re,hashlib,time
 from jsonschema import Draft7Validator
 from werkzeug.exceptions import HTTPException
 import access,endpoints,business,objects,execution as ex,flows,runtime
@@ -24,10 +25,9 @@ TOOLS={
  'run':spec('启动授权工作流。重复提交同一业务请求应复用 request_key',dict(flow=integer(),request_key=dict(type='string',pattern='^[a-zA-Z0-9_-]{8,96}$')),['flow','request_key'],False),
  'status':spec('查看本应用发起的工作流状态',dict(run=integer()),['run'])
 }
-def init(ns):
- global sql,rows,db,log
- sql,rows,db,log=[ns[k] for k in ('sql','rows','db','log')]
- app=ns['app']
+def init(app, _sql, _rows, _db, _log):
+ global sql, rows, db, log
+ sql, rows, db, log = _sql, _rows, _db, _log
  with app.app_context():
   db().executescript("""
   create table if not exists instances(id integer primary key autoincrement,p integer,slug text unique,enabled integer,rpm integer,methods text,grants text,version integer);
@@ -38,6 +38,7 @@ def init(ns):
  app.add_url_rule('/api/mcp-admin','mcp_admin',admin,methods=['GET','POST'])
  for path in ('/mcp','/mcp/<slug>'):
   app.add_url_rule(path,'mcp',gateway,methods=['GET','POST','DELETE'])
+@rollback_on_error(lambda:db())
 def admin():
  x=f.request.json if f.request.method=='POST' else {}
  p=x.get('p') if x else f.request.args.get('p',type=int)
@@ -109,6 +110,7 @@ def invoke(t,a,c):
   if not r or r['v']!=w['version'] or not flows.authorize(flows.config(w['id'],r['v']),actor,p):f.abort(403)
   return dict(version=r['v'],result=runtime.calculate(r['source'],a['x']))
  f.abort(403)
+@rollback_on_error(lambda:db())
 def gateway(slug=None):
  req=f.request
  if 'Origin' in req.headers and req.headers['Origin'] not in ORIGINS:f.abort(403)

@@ -2,10 +2,10 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import observe_config as cfg_env
-import concurrent.futures as cf,subprocess as sp,time,json,sqlite3,os,ssl,smtplib,sys,hmac,base64,threading
-from email.message import EmailMessage
+import concurrent.futures as cf,subprocess as sp,time,json,sqlite3,os,hmac,base64,threading
+from contextlib import closing
+from mail_config import send,config,save_settings
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from pathlib import Path
 if cfg_env.env.get('OBSERVE_DATA_DIR'):
  path=Path(cfg_env.env['OBSERVE_DATA_DIR'])
  path.mkdir(parents=True,exist_ok=True)
@@ -13,27 +13,6 @@ if cfg_env.env.get('OBSERVE_DATA_DIR'):
 root=Path(__file__).resolve().parent
 hosts={'ecs':'',**cfg_env.SSH}
 names={k:'本机' if k=='ecs' else k for k in hosts}
-def config():
- path=Path('settings.json')
- cfg=json.loads((path if path.exists() else root/'settings.example.json').read_text(encoding='utf8'))
- cfg.setdefault('daily',False);cfg.setdefault('hour',8)
- cfg.setdefault('nas',{}).setdefault('smart_baseline',{})
- for key,val in dict(loss=20,latency=150,drive=50,quota=16,cert_days=14).items():cfg['limits'].setdefault(key,val)
- return cfg
-def send(cfg,title,body):
- m=cfg['smtp']
- msg=EmailMessage()
- msg['From']=m['sender'];msg['To']=', '.join(m['recipients']);msg['Subject']=title
- msg.set_content(body)
- ctx=ssl.create_default_context()
- args=(m['host'],int(m['port']))
- if m['security']=='ssl': client=smtplib.SMTP_SSL(*args,timeout=10,context=ctx)
- elif m['security']=='starttls':
-  client=smtplib.SMTP(*args,timeout=10);client.starttls(context=ctx)
- else: raise ValueError('TLS required')
- with client:
-  if m['username']:client.login(m['username'],m['password'])
-  if client.send_message(msg):raise RuntimeError('recipient rejected')
 if '--test-mail' in sys.argv:
  send(config(),'监控中心 · 测试邮件','SMTP 已连接');sys.exit()
 def db():
@@ -52,8 +31,10 @@ def _init_queue(c):
   c.execute('drop table if exists queued_alerts')
  elif not cols:
   c.execute('create table queue(mail_id integer primary key autoincrement,t integer,title text,body text)')
-with db() as c:
- c.executescript("""CREATE TABLE IF NOT EXISTS traffic(day text,k text,rx integer,tx integer,first integer,primary key(day,k));
+with closing(db()) as c,c:
+ c.executescript("""
+ PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS traffic(day text,k text,rx integer,tx integer,first integer,primary key(day,k));
  CREATE TABLE IF NOT EXISTS reports(day text primary key);
  CREATE TABLE IF NOT EXISTS samples(t integer,k text,data text,primary key(t,k));
  CREATE TABLE IF NOT EXISTS events(t integer,k text,msg text);
@@ -62,15 +43,17 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS heartbeats(k text primary key,t integer,ip text,info text);
  CREATE TABLE IF NOT EXISTS mac_names(mac text primary key,name text,updated integer);""")
  _init_queue(c)
-state={k:json.loads(v) for k,v in c.execute('select * from state')}
+ state={k:json.loads(v) for k,v in c.execute('select * from state')}
 from datetime import date,timedelta
 import re,ddns
-with db() as c:c.execute('create index if not exists byhost on samples(k,t)')
+with closing(db()) as c,c:c.execute('create index if not exists byhost on samples(k,t)')
 import fleet,schedule
-fleet.init(db,hosts,names)
+fleet.init(db,hosts,names,state)
 devices=fleet.devices
 def read(k,test=False):
- item=devices[k]
+ with fleet.lock:
+  item=devices[k]
+  prev=state.get(k,{}).get('prev',{})
  start=time.monotonic()
  d={'ok':False,'t':int(time.time())}
  try:
@@ -93,8 +76,7 @@ def read(k,test=False):
    if a in ('net','mem','uptime','cpu','load','host','cores','nat','leases'):d[a]=b
   t,av,sw,sf=map(int,d['mem']);d['ram']=round(100*(1-av/t),1)
   d['hot']=max(d['temps'],default=None)
-  d['used']=max(v[2] for v in d['disk'].values())
-  prev=state.get(k,{}).get('prev',{})
+  d['used']=max((v[2] for v in d['disk'].values()),default=0)
   for disk in d['smart']:
    if disk.get('sleep'):
     old=next((i for i in prev.get('smart',[]) if i['dev']==disk['dev']),{})
@@ -152,7 +134,7 @@ def _reconcile_checks(c,now_ts):
    changed=True
   if changed:c.execute('insert or replace into state values(?,?)',(k,json.dumps(st)))
 
-with db() as c:_reconcile_checks(c,time.time())
+with closing(db()) as c,c:_reconcile_checks(c,time.time())
 
 def _incident_key(st,reason,matches):
  # A changing diagnosis must not split a continuous failure. Keep the
@@ -240,7 +222,7 @@ def evaluate(c,k,d,cfg,win=None):
     for field,label in (('error','DDNS '),('web_err','Web 不可达 ')):
      if item.get(field):
       prefix=label+item['domain']+' '
-      bad[_incident_key(st,prefix+item[field],lambda key:key.startswith(prefix))]=cfg['offline_checks']
+      bad[_incident_key(st,prefix+item[field],lambda key,prefix=prefix:key.startswith(prefix))]=cfg['offline_checks']
   day=date.today().isoformat()
   c.execute('insert into traffic values(?,?,?,?,?) on conflict(day,k) do update set rx=rx+excluded.rx,tx=tx+excluded.tx',(day,k,*d.get('delta',[0,0]),d['t']))
   if k=='ecs' and c.execute('select sum(tx) from traffic where day like ? and k=?',(day[:7]+'%',k)).fetchone()[0]>=lim['quota']*10**9:bad['月发送量超限']=1
@@ -325,15 +307,16 @@ def _latest_sample(c,k):
  return d
 
 def report(c,day):
+ with fleet.lock:snapshot=dict(devices)
  start=int(time.mktime(time.strptime(day,'%Y-%m-%d')));end=start+86400
  lines=['设备日报  '+day+'（北京时间）','按实采样本统计，缺测不计作在线。','']
- for k in list(devices):
-  if devices[k]['archived']:continue
+ for k in snapshot:
+  if snapshot[k]['archived']:continue
   total,ok,cpu,ram,temp=c.execute("select count(*),sum(json_extract(data,'$.ok')),avg(json_extract(data,'$.busy')),max(json_extract(data,'$.ram')),max(json_extract(data,'$.hot')) from samples where t>=? and t<? and k=?",(start,end,k)).fetchone()
   rx,tx=c.execute('select rx,tx from traffic where day=? and k=?',(day,k)).fetchone() or (0,0)
-  mode=schedule.normalize_schedule(devices[k])['mode']
+  mode=schedule.normalize_schedule(snapshot[k])['mode']
   mode_note=' · 按计划关机' if mode=='scheduled' else ' · 按需开机' if mode=='on_demand' else ''
-  lines.extend([devices[k]['name']+f'  成功 {ok or 0}/{total} 次  按设备采集计划'+mode_note,f'平均 CPU {round(cpu,1) if cpu!=None else "—"}%  最高内存 {ram or "—"}%  最高温度 {temp or "—"}°C',f'接收 {rx/1e9:.3f} GB  发送 {tx/1e9:.3f} GB',''])
+  lines.extend([snapshot[k]['name']+f'  成功 {ok or 0}/{total} 次  按设备采集计划'+mode_note,f'平均 CPU {round(cpu,1) if cpu!=None else "—"}%  最高内存 {ram or "—"}%  最高温度 {temp or "—"}°C',f'接收 {rx/1e9:.3f} GB  发送 {tx/1e9:.3f} GB',''])
  for x in links(c,start,end).values():
   lines.append(x['name']+('  平均 %s ms  丢包 %s%%'%(x['avg'] if x['avg']!=None else '—',x['loss']) if x['count'] else '  无样本'))
  dns_all=[]
@@ -354,14 +337,16 @@ def read_with_dns(k):
   try:ddns.collect(k,d)
   except Exception:d['dns']=[dict(domain=sub,label=val[0],proto=val[1],port=val[2],values=[],error='查询失败') for sub,val in ddns.records[k].items()]
  return k,d
-def tick(results):
+def tick(results,mail_pool=None):
  cfg=config()
  now_ts=time.time()
- with db() as c:
+ with fleet.lock,closing(db()) as c,c:
   windows={k:schedule.evaluate_window(item,now_ts) for k,item in list(devices.items()) if item['enabled']}
   for k,current in windows.items():
    _apply_window_silence(c,k,current,now_ts)
-  for k,d in results:
+  for result in results:
+   k,d=result[:2]
+   if k not in windows or (len(result)>2 and devices[k] is not result[2]):continue
    # An in-flight check may overlap either edge of the silence window.
    current=windows[k]
    win=current if current['active_off'] else schedule.evaluate_window(devices[k],d['t'])
@@ -376,24 +361,42 @@ def tick(results):
   c.execute('delete from samples where t<?',(time.time()-86400*cfg['days'],))
   c.execute('delete from events where t<?',(time.time()-90*86400,))
   c.commit()
-  if cfg['smtp']['enabled']:
-   for row,title,body in c.execute('select mail_id,title,body from queue order by mail_id limit 5').fetchall():
-    try:send(cfg,title,body)
-    except Exception as e:
-     print('SMTP',type(e).__name__,flush=True);break
-    c.execute('delete from queue where mail_id=?',(row,));c.commit()
+ if cfg['smtp']['enabled']:
+  if mail_pool is None:flush_mail(cfg)
+  elif mail_guard.acquire(blocking=False):mail_pool.submit(deliver_batch,cfg)
+
+mail_guard=threading.Lock()
+def deliver_batch(cfg):
+ try:flush_mail(cfg)
+ except Exception as exc:print('mail queue',type(exc).__name__,flush=True)
+ finally:mail_guard.release()
+
+def flush_mail(cfg):
+ with closing(db()) as c,c:
+  for _ in range(5):
+   item=c.execute('select mail_id,title,body from queue order by mail_id limit 1').fetchone()
+   if not item:break
+   row,title,body=item
+   try:send(cfg,title,body)
+   except Exception as e:
+    print('SMTP',type(e).__name__,flush=True);break
+   c.execute('delete from queue where mail_id=?',(row,));c.commit()
+
 def loop():
  pending={};due={};last=0
- with cf.ThreadPoolExecutor(8) as pool:
+ with cf.ThreadPoolExecutor(8) as pool,cf.ThreadPoolExecutor(1) as mail_pool:
   while True:
    try:
     now=time.time();results=[]
-    for k,item in list(devices.items()):
+    with fleet.lock:snapshot=dict(devices)
+    for k in set(pending)-snapshot.keys():pending.pop(k)[0].cancel()
+    for k in set(due)-snapshot.keys():due.pop(k)
+    for k,item in snapshot.items():
      if k in pending:
       f,old=pending[k]
       if not f.done():continue
       del pending[k]
-      if old==item and item['enabled']:results.append(f.result())
+      if old is item and item['enabled']:results.append((*f.result(),old))
      if not item['enabled']:due.pop(k,None);continue
      win=schedule.evaluate_window(item,now)
      if win['mode']=='scheduled' and win['in_window']:
@@ -404,13 +407,12 @@ def loop():
       pending[k]=(pool.submit(read_with_dns,k),item)
       due[k]=(now+step,item,step)
     if results or now-last>=60:
-     with fleet.lock:
-      tick([(k,d) for k,d in results if k in devices and devices[k]['enabled']])
+     tick(results,mail_pool)
      last=now
    except Exception as e:print('scheduler',repr(e),flush=True)
    time.sleep(1)
 def api():
- with db() as c:
+ with fleet.lock,closing(db()) as c,c:
   now=int(time.time())
   data={}
   for k,item in list(devices.items()):
@@ -432,15 +434,6 @@ def api():
   return json.dumps(dict(data=data,devices=dict(devices),hb=hb,mac_names=mac_names,events=list(c.execute('select t,msg from events order by t desc limit 50')),mail=cfg['smtp']['enabled'],pending=c.execute('select count(*) from queue').fetchone()[0],links=links(c,now-86400,now+1),traffic=list(c.execute('select day,k,rx,tx,first from traffic order by day desc limit 1500')),limits=cfg['limits'])).encode()
 def require_valid(condition):
  if not condition:raise ValueError('invalid value')
-
-def save_settings(cfg):
- import tempfile
- tmp=tempfile.NamedTemporaryFile('w',encoding='utf8',dir='.',delete=False)
- try:
-  with tmp:json.dump(cfg,tmp,ensure_ascii=False,indent=2)
-  os.replace(tmp.name,'settings.json')
- finally:
-  Path(tmp.name).unlink(missing_ok=True)
 
 def validate(payload):
  cfg=config();m=cfg['smtp']
@@ -476,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
   self.send_response(code);self.send_header('Content-Type',mime+'; charset=utf-8')
   self.send_header('Cache-Control','no-store');self.send_header('X-Frame-Options','DENY');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data)
  def do_POST(self):
-  if not self.admin() or self.headers.get('Origin')!='http://'+self.headers.get('Host','') or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
+  if not self.admin() or self.headers.get('Origin')!='http://'+self.headers.get('Host','') or self.headers.get('Content-Type','').partition(';')[0].strip().lower()!='application/json':return self.send_error(403)
   if self.path=='/devices':
    if not self.auth():return
    try:
@@ -495,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
     name=str(body.get('name','')).strip()
     require_valid(len(name)<=64 and not any(ch in name for ch in '\r\n'))
    except Exception:return self.reply(b'{"error":"invalid"}',code=400)
-   with db() as c:
+   with closing(db()) as c,c:
     if name:c.execute('insert or replace into mac_names values(?,?,?)',(mac,name,int(time.time())))
     else:c.execute('delete from mac_names where mac=?',(mac,))
     c.commit()
@@ -524,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
   if self.path=='/nacl.js':return self.reply((root/'nacl-fast.min.js' if (root/'nacl-fast.min.js').exists() else root.parent/'platform/frontend/dist/nacl.js').read_bytes(),'application/javascript')
   if self.path=='/data':return self.reply(api())
   if self.path=='/report':
-   with db() as c:return self.reply(report(c,str(date.today()-timedelta(days=1))).encode(),'text/plain')
+   with closing(db()) as c,c:return self.reply(report(c,str(date.today()-timedelta(days=1))).encode(),'text/plain')
   if self.path=='/settings' and self.admin():
    cfg=config();cfg['public']=base64.b64encode(bytes(webkey.public_key)).decode();cfg['issued']=int(time.time());cfg['smtp']['stored']=bool(cfg['smtp'].pop('password',None));return self.reply(json.dumps(cfg).encode())
   self.send_error(404)
@@ -557,7 +550,7 @@ class PublicHandler(BaseHTTPRequestHandler):
    require_valid(0<=n<=1024)
    if n:info=json.dumps(json.loads(self.rfile.read(n)))
   except Exception:return self.send_text(400,'bad payload\n')
-  with db() as c:
+  with closing(db()) as c,c:
    source=self.client_address[0]
    if source=='127.0.0.1' and self.headers.get('X-Observe-Source'):
     import ipaddress

@@ -2,6 +2,11 @@
 Description=Observe collector
 After=network.target
 [Service]
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
 User=observe
 WorkingDirectory=@DATA@
 EnvironmentFile=/etc/observe/runtime.env

@@ -8,9 +8,9 @@ def q(s,*args):return db().execute(s,args)
 def rows(s,*args):return [dict(r) for r in q(s,*args)]
 def close(err):
  if 'business' in f.g:f.g.business.close()
-def init(ns):
- global sql,log
- sql=ns['sql'];log=ns['log'];app=ns['app']
+def init(app, _sql, _log):
+ global sql, log
+ sql, log = _sql, _log
  app.teardown_appcontext(close)
  with app.app_context():
   db().executescript("""
@@ -75,6 +75,7 @@ def validate(fields,x):
   if fields[k]=='text' and (not isinstance(v,str) or len(v)>2000):f.abort(400)
   if fields[k]=='bool' and type(v)!=bool:f.abort(400)
  if len(json.dumps(x,ensure_ascii=False).encode())>24000:f.abort(400)
+@repository.rollback_on_error(lambda:db())
 def operate(p,name,method,key,body,params):
  fields=fields_for(p,name)
  if method!='GET':q('begin immediate')
