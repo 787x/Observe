@@ -190,7 +190,8 @@ def evaluate_window(device_or_sched, ts=None):
 
     now_ts = time.time() if ts is None else float(ts)
     tz = resolve_tz(sched['timezone'])
-    dt = datetime.fromtimestamp(now_ts, tz)
+    dt = datetime.fromtimestamp(now_ts, timezone.utc)
+    local_date = dt.astimezone(tz).date()
     grace_before = timedelta(minutes=sched['grace_before'])
     grace_after = timedelta(minutes=sched['grace_after'])
 
@@ -207,12 +208,12 @@ def evaluate_window(device_or_sched, ts=None):
         desc = w['label'] or ('全天' if full_day else f"{w['start']}–{w['end']}")
         # A window ending late the next day can extend into a third date.
         for offset in offsets:
-            anchor = dt.date() + timedelta(days=offset)
+            anchor = local_date + timedelta(days=offset)
             if anchor.isoweekday() not in w['days']:
                 continue
-            w_start = datetime(anchor.year, anchor.month, anchor.day, sh, sm, tzinfo=tz)
+            w_start = datetime(anchor.year, anchor.month, anchor.day, sh, sm, tzinfo=tz).astimezone(timezone.utc)
             end_date = anchor if (eh, em) > (sh, sm) else anchor + timedelta(days=1)
-            w_end = datetime(end_date.year, end_date.month, end_date.day, eh, em, tzinfo=tz)
+            w_end = datetime(end_date.year, end_date.month, end_date.day, eh, em, tzinfo=tz).astimezone(timezone.utc)
             if w_start <= dt and sched['window_action'] == 'probe':
                 spans.append((w_end, w_start))
             if w_start <= dt < w_end and not result['in_window']:

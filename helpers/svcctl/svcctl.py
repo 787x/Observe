@@ -8,11 +8,8 @@ import observe_config as cfg_env
 Communicates via stdin/stdout JSON over a systemd-activated Unix socket.
 """
 import json
-import os
 import re
 import subprocess
-import sys
-from pathlib import Path
 
 PUBLIC_IP = cfg_env.env.get('OBSERVE_PUBLIC_HOST') or cfg_env.urlsplit(cfg_env.PUBLIC).hostname or ''
 TAILSCALE_IP = cfg_env.PRIVATE_IP

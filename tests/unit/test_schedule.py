@@ -882,3 +882,31 @@ def test_built_frontend_contains_schedule_ui():
     monitor_js = monitor_path.read_text(encoding='utf-8')
     for token in ('schedDefault', 'syncSchedUI', 'deviceTag', 'clear_active_on_window', 'effective_interval'):
         assert token in monitor_js
+
+
+def test_grace_is_elapsed_time_across_spring_forward():
+    tz = sched_mod.resolve_tz('America/New_York')
+    schedule = sched_mod.validate_schedule(dict(
+        mode='scheduled', timezone='America/New_York', grace_before=0, grace_after=30,
+        windows=[dict(days=[7], start='01:00', end='01:50')]))
+    stamp = datetime(2026, 3, 8, 3, 10, tzinfo=tz).timestamp()
+    assert sched_mod.evaluate_window(schedule, stamp)['in_grace']
+    assert not sched_mod.evaluate_window(schedule, stamp + 1200)['active_off']
+
+
+def test_purge_discards_inflight_sample_and_heartbeat(monkeypatch, tmp_path):
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+        item = dict(fleet.devices['ecs'], id='old', archived=True, legacy=False)
+        fleet.save(item)
+        observe.state['old'] = {}
+        with contextlib.closing(observe.db()) as c, c:
+            c.execute("insert into heartbeats values('old',1,'127.0.0.1','{}')")
+        fleet.change(dict(op='purge',id='old'), observe.read)
+        observe.tick([('old', {'ok':False, 't':1}, item)])
+        assert 'old' not in observe.state
+        with contextlib.closing(observe.db()) as c:
+            for table in ('heartbeats','samples','state','devices'):
+                assert not c.execute(f"select 1 from {table} where k='old'" if table!='devices'
+                                     else "select 1 from devices where id='old'").fetchone()

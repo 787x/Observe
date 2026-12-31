@@ -4,7 +4,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import observe_config as cfg_env
 import json,os,time,subprocess,urllib.request,urllib.error
-from pathlib import Path
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args):return None
 client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
@@ -15,7 +14,10 @@ if not endpoint.startswith('https://'):raise SystemExit('HTTPS agent endpoint re
 while True:
  try:
   req=urllib.request.Request(endpoint,data=json.dumps(report).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-  with client.open(req,timeout=8) as res:job=json.loads(res.read(2048))['job']
+  with client.open(req,timeout=8) as res:reply=json.loads(res.read(2048))
+  if not isinstance(reply,dict):raise ValueError()
+  job=reply['job']
+  if job is not None and not isinstance(job,dict):raise ValueError()
   report={};delay=2
   if job and job['action'] in ('system','load','memory','disk','traffic'):
    report={'lease':job['lease']}
