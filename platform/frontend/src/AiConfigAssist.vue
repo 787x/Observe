@@ -92,25 +92,29 @@ onMounted(() => {
   }).catch(() => {})
 })
 
-async function generate(overridePrompt?: string) {
+let lastSucceeded = false
+async function generate(overridePrompt?: string, replace = false) {
   const text = (overridePrompt !== undefined ? overridePrompt : prompt.value).trim()
   if (!text || busy.value) return
   busy.value = true
   err.value = ''
   errReasoning.value = ''
   applied.value = false
+  const prior = replace ? history.value.slice(0, -2) : history.value
+  lastSucceeded = false
   lastPrompt.value = text
   try {
     const res = await aiRequest<AiGenerateResult>('generate', {
       scene: props.scene,
       prompt: text,
       context: props.context || {},
-      history: history.value,
+      history: prior,
       config_id: currentConfig.value?.id || undefined,
     })
+    lastSucceeded = true
     result.value = res
     history.value = [
-      ...history.value.slice(-6),
+      ...prior.slice(-6),
       { role: 'user', content: text },
       { role: 'assistant', content: res.assistant_text || JSON.stringify(res.draft) },
     ]
@@ -124,10 +128,7 @@ async function generate(overridePrompt?: string) {
 
 function regenerate() {
   if (!lastPrompt.value || busy.value) return
-  if (history.value.length >= 2 && history.value[history.value.length - 1].role === 'assistant') {
-    history.value = history.value.slice(0, -2)
-  }
-  generate(lastPrompt.value)
+  generate(lastPrompt.value, lastSucceeded)
 }
 
 function clearContext() {
@@ -148,9 +149,15 @@ function useExample(ex: string) {
 
 function applyDraft() {
   if (!result.value) return
-  const finalDraft = previewSpec.value
+  let finalDraft
+  try {
+    finalDraft = previewSpec.value
     ? buildSelectedDraft(props.scene, result.value.draft, new Set(checkedIds.value))
     : JSON.parse(JSON.stringify(result.value.draft))
+  } catch (error) {
+    err.value = (error as Error).message
+    return
+  }
   emit('apply', finalDraft, result.value)
   applied.value = true
   if (!props.standalone) mode.value = 'manual'

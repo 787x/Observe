@@ -1,4 +1,5 @@
 <script setup>
+import {safeUrl} from './request'
 import {ref,computed} from 'vue'
 import {ExternalLink,Plus,RefreshCw,ChevronDown,Settings2,ArrowUp,ArrowDown,Trash2} from 'lucide-vue-next'
 
@@ -18,23 +19,30 @@ const err=ref('')
 const saving=ref(false)
 
 function canProbe(lnk){
+ if(!safeUrl(lnk.url))return false
  if(lnk.scope==='private'&&isHttps)return false
  if(lnk.scope==='public'&&!isHttps)return false
- if(isHttps&&lnk.url.startsWith('http://'))return false
+ if(isHttps&&safeUrl(lnk.url)?.startsWith('http://'))return false
  return true
 }
 
 async function probeOne(url,timeout){
- const ctrl=new AbortController()
  const t0=performance.now()
- const timer=setTimeout(()=>ctrl.abort(),timeout||1200)
+ let worker,timer
  try{
-  await fetch(url,{mode:'no-cors',cache:'no-store',credentials:'omit',signal:ctrl.signal})
-  return {ok:true,ms:Math.max(1,Math.round(performance.now()-t0))}
+  worker=new Worker('/shortcut-probe.js')
+  const ok=await new Promise(resolve=>{
+   timer=setTimeout(()=>resolve(false),timeout||1200)
+   worker.onmessage=e=>resolve(e.data===true)
+   worker.onerror=()=>resolve(false)
+   worker.postMessage(url)
+  })
+  return {ok,ms:Math.max(1,Math.round(performance.now()-t0))}
  }catch{
-  return {ok:false,ms:Math.max(1,Math.round(performance.now()-t0))}
+  return {ok:false,ms:0}
  }finally{
   clearTimeout(timer)
+  worker?.terminate()
  }
 }
 
@@ -44,14 +52,14 @@ async function resolveBest(item){
  for(let i=0;i<item.links.length;i++){
   const lnk=item.links[i]
   if(!canProbe(lnk)){
-   results.push({idx:i+1,skipped:true,ok:false,reason:isHttps&&lnk.url.startsWith('http://')?'HTTPS 页跳过 HTTP 探测':'环境不匹配'})
+   results.push({idx:i+1,skipped:true,ok:false,reason:isHttps&&safeUrl(lnk.url)?.startsWith('http://')?'HTTPS 页跳过 HTTP 探测':'环境不匹配'})
    continue
   }
   status.value={...status.value,[item.id]:{busy:true,text:`探测 ${i+1}/${item.links.length}…`}}
   const res=await probeOne(lnk.url,item.timeout)
   results.push({idx:i+1,ok:res.ok,ms:res.ms})
   if(res.ok&&!winner){
-   winner={idx:i+1,url:lnk.url,label:lnk.label||`链接 #${i+1}`,ms:res.ms}
+   winner={idx:i+1,url:safeUrl(lnk.url),label:lnk.label||`链接 #${i+1}`,ms:res.ms}
    break
   }
  }
@@ -64,6 +72,7 @@ async function resolveBest(item){
 }
 
 function openUrl(url){
+ if(!safeUrl(url))return
  if(props.prefs?.shortcut_target==='self'){location.href=url;return}
  window.open(url,'_blank','noopener,noreferrer')
 }
@@ -207,7 +216,7 @@ async function resetDefaults(){
     <button class="sm" title="后移" :disabled="idx===list.length-1" @click="moveItem(idx,1)">→</button>
    </div>
    <div v-if="expanded===item.id" class="sc-drop">
-    <a v-for="(lnk,li) in item.links" :key="li" :href="lnk.url" target="_blank" rel="noopener noreferrer" class="sc-link">
+    <a v-for="(lnk,li) in item.links" :key="li" :href="safeUrl(lnk.url)" target="_blank" rel="noopener noreferrer" class="sc-link">
      <span><b>#{{li+1}}</b> {{lnk.label||'未命名'}} <small v-if="lnk.scope!=='auto'">({{lnk.scope==='private'?'私网':'公网'}})</small></span>
      <small class="sc-url">{{lnk.url}}</small>
     </a>

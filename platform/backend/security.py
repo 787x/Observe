@@ -190,6 +190,16 @@ def verify(x):
  if not hmac.compare_digest(password().encode(), str(x.get('password', '')).encode()):
   log(failed_login()); f.abort(400)
 
+def browser():
+ return f.request.headers.get('X-Observe-Browser') == '1'
+
+def cookie_name(kind):
+ return ('__Host-observe_' if zone() == 'public' else 'observe_private_') + kind
+
+def session_key():
+ if browser(): return f.request.cookies.get(cookie_name('sid'), '')
+ return f.request.headers.get('X-Session', '')
+
 def _issue_session(z, remember=False, existing_tid=None, suffix=''):
  p = policy(z); now = int(time.time())
  ua = f.request.user_agent.string[:180]
@@ -202,11 +212,18 @@ def _issue_session(z, remember=False, existing_tid=None, suffix=''):
  sql('delete from trusted where expires<=?',now)
  sql("delete from prefs where k glob 'recent*' and not exists(select 1 from sessions where id=substr(prefs.k,7))")
  sql('insert into sessions values(?,?,?,?,?)', digest(key), now + 3600 * p['hours'], z, ua, tid)
- log('管理员登录 · ' + z + suffix); return out
+ log('管理员登录 · ' + z + suffix)
+ if not browser(): return out
+ response = f.jsonify(ok=True)
+ options = dict(httponly=True, secure=z == 'public' or f.request.headers.get('Origin','').startswith('https://'), samesite='Strict', path='/')
+ response.set_cookie(cookie_name('sid'), key, **options)
+ if 'trusted' in out:
+  response.set_cookie(cookie_name('trusted'), out['trusted'], max_age=86400*p['days'], **options)
+ return response
 
 def login():
  x = f.request.json; verify(x); z = zone(); p = policy(z); now = int(time.time())
- ua = f.request.user_agent.string[:180]; tid = digest(str(x.get('trusted', '')))
+ ua = f.request.user_agent.string[:180]; tid = digest(f.request.cookies.get(cookie_name('trusted'), '') if browser() else str(x.get('trusted', '')))
  valid = bool(p['days'] and sql('select 1 from trusted where id=? and zone=? and expires>? and ua=?', tid, z, now, ua).fetchone())
  if not valid:
   require_code(x)
@@ -215,7 +232,8 @@ def login():
 def auth_methods():
  z = zone(); rp_id = passkey.request_rp_id()
  can_pk = bool(rp_id and 'passkey' in policy(z)['methods'] and passkey.has_passkeys(rp_id))
- return dict(zone=z, passkey_login=can_pk)
+ active = browser() and bool(sql('select 1 from sessions where id=? and until>? and zone=?', digest(session_key()), time.time(), z).fetchone())
+ return dict(zone=z, passkey_login=can_pk, active=active)
 
 def passkey_login_begin():
  throttle(failed_login(), 180, 10)

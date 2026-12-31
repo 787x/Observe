@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,copyFileSync} from 'node:fs'
 const html=readFileSync('../../collector/index.html','utf8')
 const pick=re=>{const m=html.match(re);if(!m)throw Error('Observe source layout changed: '+re);return m[1]}
 const css=pick(/<style>([\s\S]*?)<\/style>/)
-const shell=pick(/(<dialog id="fleet"[\s\S]*?<\/main>)/)
+let shell=pick(/(<dialog id="fleet"[\s\S]*?<\/main>)/)
 const theme=pick(/<script>(.*?)<\/script>/)
 let js=pick(/<script src="\/nacl.js"><\/script><script>([\s\S]*?)<\/script>/)
 function patch(a,b){if(!js.includes(a))throw Error('Missing '+a);js=js.replace(a,b)}
@@ -20,15 +20,34 @@ if(tab>=8){$('#view').replaceChildren();return}`)
 
 js=js.replaceAll('await fetch(', 'await monitorFetch(')
 patch("$('footer').innerHTML=", "$('footer').innerHTML=location.protocol==='https:'?'':")
+// Compile the monitor's static handlers into the external bundle. Only
+// numeric action IDs and escaped device data reach the HTML parser.
+const handlers=[]
+function actions(source){
+ return source.replace(/ on(click|change|input|keydown)="([^"]+)"/g,(_,event,body)=>{
+  let data=''
+  if(body===String.raw`device=\''+k+'\';render()`){
+   data=` data-device="'+E(k)+'"`
+   body='device=this.dataset.device;render()'
+  }
+  if(body.includes("'+"))throw Error('Dynamic monitor handler: '+body)
+  const id=handlers.push(body.replaceAll("\\'", "'").replaceAll('&quot;','"'))-1
+  return data+' data-on'+event+'="'+id+'"'
+ })
+}
+shell=actions(shell)
+js=actions(js)
 const bridge=`
-async function monitorFetch(path,init={}){
- let response=await fetch('/api/monitor'+path,{...init,headers:{...init.headers,'X-Session':sessionStorage.sid||''}})
- if(response.status===428){
-  await window.reauth()
-  response=await fetch('/api/monitor'+path,{...init,headers:{...init.headers,'X-Session':sessionStorage.sid||''}})
- }
- if(response.status===401){sessionStorage.removeItem('sid');location.reload()}
- return response
+function monitorFetch(path,init){
+ return window.observeRequest('monitor'+path,init)
+}
+const monitorActions=[${handlers.map(body=>'function(event){'+body+'}').join(',')}]
+for(const type of ['click','change','input','keydown']){
+ document.getElementById('monitor').addEventListener(type,event=>{
+  const key='data-on'+type
+  const target=event.target.closest('['+key+']')
+  if(target)monitorActions[Number(target.getAttribute(key))]?.call(target,event)
+ })
 }
 `
 const themeScript=`(()=>{const mq=matchMedia('(prefers-color-scheme:dark)');window.applyTheme=mode=>{const m=mode==='dark'||mode==='light'?mode:'system';localStorage.setItem('observe_theme',m);const dark=m==='dark'||(m==='system'&&mq.matches);if(dark)document.documentElement.dataset.theme='dark';else delete document.documentElement.dataset.theme;if(typeof syncThemeBtn==='function')syncThemeBtn()};mq.addEventListener('change',()=>{if((localStorage.getItem('observe_theme')||'system')==='system')window.applyTheme('system')});window.applyTheme(localStorage.getItem('observe_theme')||'system')})()`

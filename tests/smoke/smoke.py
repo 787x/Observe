@@ -14,9 +14,16 @@ with sync_playwright() as p:
  q.goto(smoke.private()+'/')
  q.locator('.login [type=password]').fill(pw)
  q.locator('.login button').click()
+ q.wait_for_selector('nav a[href="#home"]')
+ q.goto(smoke.private()+'/#home')
+ search=q.locator('input[placeholder*="快速跳转"]')
+ search.focus()
+ search.blur()
+ q.wait_for_timeout(200)
  q.locator('nav a[href="#overview"]').click()
  q.wait_for_selector('.device')
  print('devices',q.locator('.device').count(),'width',q.evaluate('document.documentElement.scrollWidth'))
+ assert q.evaluate("!sessionStorage.sid && !localStorage.trusted")
  before=q.locator('html').get_attribute('data-theme')
  q.locator('#themeBtn').click()
  assert q.locator('html').get_attribute('data-theme')!=before
@@ -27,14 +34,14 @@ with sync_playwright() as p:
  q.locator('nav a[href="#projects"]').click()
  q.wait_for_selector('.platform select')
  statuses=q.evaluate("""async name=>{
- const post=async(op,id)=>{let r=await fetch('/api/action',{method:'POST',headers:{'X-Session':sessionStorage.sid,'Content-Type':'application/json'},body:JSON.stringify({op,id,name,status:true})});if(!r.ok)throw Error(op);return r.json()}
- const read=()=>fetch('/api/dashboard',{headers:{'X-Session':sessionStorage.sid}}).then(r=>r.json())
+ const post=async(op,id)=>{let r=await fetch('/api/action',{method:'POST',headers:{'X-Observe-Browser':'1','Content-Type':'application/json'},body:JSON.stringify({op,id,name,status:true})});if(!r.ok)throw Error(op);return r.json()}
+ const read=()=>fetch('/api/dashboard',{headers:{'X-Observe-Browser':'1'}}).then(r=>r.json())
  await post('project');let id=(await read()).projects.find(x=>x.name===name).id
  await post('client',id);let i=(await read()).clients.find(x=>x.p===id).id
  let t=(await post('issue',i)).secret
  let req=async p=>(await fetch('/api/v1/status?project='+p,{headers:{Authorization:'Bearer '+t}})).status
  let result=[await req(id),await req(1)];await post('revoke',i);result.push(await req(id))
- await post('remove',i);await post('drop',id);await post('logout');result.push((await fetch('/api/dashboard',{headers:{'X-Session':sessionStorage.sid}})).status);return result
+ await post('remove',i);await post('drop',id);await post('logout');result.push((await fetch('/api/dashboard',{headers:{'X-Observe-Browser':'1'}})).status);return result
  }""",'test-'+uuid.uuid4().hex[:8])
  assert statuses==[200,403,401,401],statuses
  assert not page_errors, f'Unhandled browser page errors: {page_errors}'

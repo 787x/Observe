@@ -18,7 +18,9 @@ async function load(){
  }catch(e){msg.value=e.message}
 }
 onMounted(load)
+const editorVersion=ref(0)
 function edit(r){
+ editorVersion.value++
  msg.value=''
  if(r){
   const grants={}
@@ -104,7 +106,7 @@ function applyAiMcp(aiDraft){
 
 <article v-if="draft&&data" class="editor">
 <section><b>{{draft.id?'配置实例 · '+draft.slug:'新建 MCP 实例'}}</b><button @click="draft=null">关闭</button></section>
-<AiConfigAssist scene="mcp_instance" :context="{p}" apply-label="应用到实例表单" @apply="applyAiMcp"/>
+<AiConfigAssist :key="editorVersion" scene="mcp_instance" :context="{p}" apply-label="应用到实例表单" @apply="applyAiMcp"/>
 <form @submit.prevent="send('save',draft)">
  <label>实例名 <input required pattern="[a-z][a-z0-9\-]{0,23}" placeholder="如 ops-read" :disabled="!!draft.id" v-model="draft.slug"></label>
  <label>限流（次/分）<input type="number" required min="1" max="600" v-model.number="draft.rpm"></label>

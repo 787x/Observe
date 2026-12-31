@@ -388,7 +388,7 @@ def build(release,state,c):
                     run('npm','install','--prefix',work/'tools','--ignore-scripts','--no-audit','--no-fund',
                         f'node-linux-{arch}@22.24.0',**opts)
                     env['PATH']=str(work/'tools/node_modules/.bin')+':'+env['PATH']
-                run('npm','ci','--ignore-scripts','--no-audit','--no-fund',**opts)
+                run('npm','ci','--include=dev','--ignore-scripts','--no-audit','--no-fund',**opts)
                 run('npm','run','build',**opts)
                 run('node','--check','dist/monitor.js',**opts)
                 dist=build_dir/'dist'

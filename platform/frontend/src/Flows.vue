@@ -24,7 +24,9 @@ async function load(){
 }
 onMounted(()=>{load();timer=setInterval(()=>{if(!document.hidden&&!busy.value)load()},5000)})
 onUnmounted(()=>clearInterval(timer))
+const editorVersion=ref(0)
 function edit(w){
+ editorVersion.value++
  actor.value='trigger';msg.value=''
  draft.value=w?JSON.parse(JSON.stringify(w)):{name:'',config:{mode:'manual',minutes:60,sub:'',topic:'release',steps:[],grants:{}}}
  if(!w){add('check');add('approval');add('http');add('notify')}
@@ -85,7 +87,7 @@ function applyAiWorkflow(aiDraft){
 <template v-if="data">
 <article v-if="draft">
 <section><b>{{draft.id?'编辑 v'+draft.version:'新工作流'}}</b><button @click="draft=null">放弃编辑</button></section>
-<AiConfigAssist scene="workflow" :context="{p}" apply-label="应用到工作流表单" @apply="applyAiWorkflow"/>
+<AiConfigAssist :key="editorVersion" scene="workflow" :context="{p}" apply-label="应用到工作流表单" @apply="applyAiWorkflow"/>
 <section><input maxlength="60" placeholder="工作流名称" v-model.trim="draft.name"><select v-model="cfg.mode" @change="cfg.grants.trigger=[]"><option v-for="(name,key) in modes" :value="key">{{name}}</option></select></section>
 <label v-if="cfg.mode==='timer'">每隔 <input type="number" min="1" max="43200" v-model.number="cfg.minutes"> 分钟</label>
 <section v-if="cfg.mode==='event'"><select v-model="cfg.sub" @change="cfg.grants.trigger=[]"><option value="">选择已配置的订阅</option><option v-for="s in data.subs" :value="s.id">{{s.repo}}</option></select><input placeholder="如 release" @input="cfg.grants.trigger=[]" v-model.trim="cfg.topic"></section>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { Sparkles, RefreshCw, ExternalLink, KeyRound, Lock, Copy, Check, Trash2, Plus, PlugZap, Clock, CheckCircle2, XCircle, Edit3 } from 'lucide-vue-next'
 import { aiRequest, fetchAiConfig, aiConfigCache, REASONING_LABELS, type AiConfigState, type AiSavedConfig, type AiMonitorConfig } from './aiApi'
 import AiConfigAssist from './AiConfigAssist.vue'
@@ -56,15 +56,23 @@ const providerMeta = computed(() => cfg.value?.providers?.[form.value.provider])
 const editingSaved = computed(() => cfg.value?.configs?.find(c => c.id === editingId.value) || null)
 const activeConfig = computed(() => cfg.value?.configs?.find(c => c.id === cfg.value?.active_id) || null)
 
+let revision = 0
+let rowRevision = 0
+let savingKey = false
+function resetRows() {
+  rowRevision++
+  rowTestState.value = {}
+}
 watch(
-  () => [form.value.provider, form.value.base_url, form.value.model, form.value.protocol, form.value.api_key, form.value.auth_mode],
+  () => [editingId.value, form.value.provider, form.value.base_url, form.value.model, form.value.protocol, form.value.api_key, form.value.auth_mode, form.value.reasoning_effort],
   () => {
-    if (testState.value !== 'idle') {
-      testState.value = 'idle'
-      testErr.value = ''
-      testMs.value = 0
-    }
-  }
+    revision++
+    fetchingModels.value = false
+    if (savingKey && testState.value !== 'testing') return
+    testState.value = 'idle'
+    testErr.value = ''
+    testMs.value = 0
+  }, { flush: 'sync' }
 )
 
 function syncMonitorFromCfg(data: AiConfigState) {
@@ -123,17 +131,18 @@ function editConfig(item: AiSavedConfig) {
   const st = item.health?.status === 'ok' ? 'ok' : item.health?.status === 'error' ? 'fail' : 'idle'
   const ms = item.health?.ms || 0
   const er = item.health?.error || ''
-  nextTick(() => {
-    testState.value = st
-    testMs.value = ms
-    testErr.value = er
-  })
+  testState.value = st
+  testMs.value = ms
+  testErr.value = er
 }
 
 function applyPreset(pid: string) {
   const meta = cfg.value?.providers?.[pid]
   form.value.provider = pid
   if (meta) {
+    if (!meta.reasoning_levels.includes(form.value.reasoning_effort)) {
+      form.value.reasoning_effort = meta.reasoning_levels[0] || 'default'
+    }
     form.value.base_url = meta.base_url
     form.value.protocol = meta.default_protocol as 'chat' | 'responses'
   }
@@ -157,6 +166,7 @@ async function init() {
 onMounted(init)
 
 async function fetchModels() {
+  const version = revision
   fetchingModels.value = true
   err.value = ''
   msg.value = ''
@@ -169,19 +179,22 @@ async function fetchModels() {
       api_key: form.value.api_key.trim() || undefined,
       auth_mode: form.value.auth_mode,
     })
+    if (version !== revision) return
     models.value = res.models
     modelStats.value = `已获取 ${res.models.length} 个可用对话模型` + (res.excluded ? `（已自动排除 ${res.excluded} 个 TTS/ASR/向量/图像等非对话模型）` : '')
     if (!form.value.model && res.models.length) {
       form.value.model = res.models[0]
     }
   } catch (e: any) {
+    if (version !== revision) return
     err.value = e?.message || '获取模型列表失败'
   } finally {
-    fetchingModels.value = false
+    if (version === revision) fetchingModels.value = false
   }
 }
 
 async function testFormConnection() {
+  const version = revision
   testState.value = 'testing'
   testErr.value = ''
   testMs.value = 0
@@ -195,6 +208,7 @@ async function testFormConnection() {
       auth_mode: form.value.auth_mode,
       api_key: form.value.api_key.trim() || undefined,
     })
+    if (version !== revision) return
     if (res.config) {
       cfg.value = res.config
       aiConfigCache.value = res.config
@@ -207,17 +221,20 @@ async function testFormConnection() {
       testErr.value = res.error || '连接测试失败'
     }
   } catch (e: any) {
+    if (version !== revision) return
     testState.value = 'fail'
     testErr.value = e?.message || '连接测试请求失败'
   }
 }
 
 async function testSavedRow(item: AiSavedConfig) {
+  const rows = rowRevision, version = revision
   rowTestState.value = { ...rowTestState.value, [item.id]: { status: 'testing' } }
   try {
     const res = await aiRequest<{ ok: boolean; ms: number; error: string; config?: AiConfigState }>('test', {
       id: item.id,
     })
+    if (rows !== rowRevision) return
     if (res.config) {
       cfg.value = res.config
       aiConfigCache.value = res.config
@@ -226,12 +243,13 @@ async function testSavedRow(item: AiSavedConfig) {
       ...rowTestState.value,
       [item.id]: { status: res.ok ? 'ok' : 'fail', ms: res.ms, error: res.error },
     }
-    if (editingId.value === item.id) {
+    if (version === revision && editingId.value === item.id) {
       testState.value = res.ok ? 'ok' : 'fail'
       testMs.value = res.ms || 0
       testErr.value = res.error || ''
     }
   } catch (e: any) {
+    if (rows !== rowRevision) return
     rowTestState.value = {
       ...rowTestState.value,
       [item.id]: { status: 'fail', error: e?.message || '测试失败' },
@@ -240,6 +258,7 @@ async function testSavedRow(item: AiSavedConfig) {
 }
 
 async function save(setActive = false) {
+  const version = revision
   busy.value = true
   err.value = ''
   msg.value = ''
@@ -259,6 +278,9 @@ async function save(setActive = false) {
     })
     cfg.value = res
     aiConfigCache.value = res
+    resetRows()
+    if (version !== revision) return
+    savingKey = true
     form.value.api_key = ''
     if (res.saved_id) {
       const saved = res.configs.find(c => c.id === res.saved_id)
@@ -267,6 +289,7 @@ async function save(setActive = false) {
         form.value.name = saved.name
       }
     }
+    savingKey = false
     msg.value = setActive ? '已保存并切换为当前启用模型' : '模型配置已保存'
   } catch (e: any) {
     err.value = e?.message || '保存配置失败'
@@ -324,6 +347,7 @@ async function clearKey() {
     cfg.value = res
     aiConfigCache.value = res
     testState.value = 'idle'
+    resetRows()
     msg.value = '已清除该配置的 API Key'
   } catch (e: any) {
     err.value = e?.message || '清除密钥失败'
@@ -378,6 +402,7 @@ async function runBatchTest() {
       cfg.value = res.config
       aiConfigCache.value = res.config
     }
+    resetRows()
     const okCount = res.results.filter(r => r.ok).length
     const failCount = res.results.length - okCount
     monMsg.value = res.results.length

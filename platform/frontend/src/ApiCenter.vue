@@ -4,7 +4,9 @@ import AiConfigAssist from './AiConfigAssist.vue'
 import {ref,onMounted} from 'vue'
 const props=defineProps(['api','a']), db=ref(), p=ref(1), d=ref(), msg=ref(''), result=ref(''), filter=ref(''), origin=location.origin
 const labels={missing:"缺测",scheduled_off:"计划关机",devices:'设备状态',links:'链路质量',summary:'设备汇总',id:'标识',online:'在线',paused:'暂停',sample:'采样时间',cpu:'CPU',ram:'内存',disk:'磁盘',temperature:'温度',rx:'接收',tx:'发送',avg:'平均延迟',loss:'丢包率',count:'发送次数',received:'收到次数',total:'设备总数'}
+const editorVersion=ref(0)
 function edit(r){
+ editorVersion.value++
  d.value=r?{...r,fields:JSON.parse(r.fields),clients:JSON.parse(r.clients),active:!!r.active}:{p:p.value,slug:'',fields:['id','online'],clients:[],source:'devices',rpm:60,active:false}
  d.value.options={aliases:{},ids:[],anonymous:false,...JSON.parse(r?.options||"{}")}
  result.value=filter.value=msg.value=''
@@ -45,7 +47,7 @@ function applyAiRoute(aiDraft){
 <Grants v-if="db" :db="db" :p="p" :a="a" :api="api"/>
 <article v-if="d&&db" class="editor">
 <section><b>{{d.id?'修改接口':'新增接口'}}</b><button @click="d=null">关闭</button></section>
-<AiConfigAssist scene="api_route" :context="{p}" apply-label="应用到接口表单" @apply="applyAiRoute"/>
+<AiConfigAssist :key="editorVersion" scene="api_route" :context="{p}" apply-label="应用到接口表单" @apply="applyAiRoute"/>
 <form @submit.prevent="run('save',d)">
 <label>路径名 <input required pattern="[a-z][a-z0-9\-]{0,47}" placeholder="如 home-health" :disabled="!!d.id" v-model="d.slug"></label>
 <label>数据来源 <select v-model="d.source" @change="d.fields=[];d.options={aliases:{},anonymous:false,ids:[]}"><option v-for="(_,k) in db.fields" :value="k">{{labels[k]||k}}</option></select></label>

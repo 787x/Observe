@@ -55,7 +55,10 @@ import security
 security.install(app, db, sql, log, get, put, password, otp, rows, digest)
 @app.after_request
 def headers(r):
- r.headers.update({'Cache-Control':'no-store','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; connect-src 'self' http: https:; script-src 'self'; script-src-attr 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
+ r.headers.update({'Cache-Control':'no-store','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; connect-src 'self'; worker-src 'self'; script-src 'self'; script-src-attr 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
+ if f.request.path=='/shortcut-probe.js':
+  schemes='https:' if security.zone()=='public' else 'https: http:'
+  r.headers['Content-Security-Policy']="default-src 'none'; connect-src "+schemes
  return r
 @app.before_request
 def check():
@@ -67,14 +70,14 @@ def check():
   if not isinstance(r.json,dict):f.abort(400)
  if r.endpoint=='query':return
  if not r.path.startswith('/api/') or r.path in ['/api/login','/api/v1/status','/api/auth/methods','/api/passkey/login/begin','/api/passkey/login/complete']:return
- f.g.sid=digest(r.headers.get('X-Session',''))
+ f.g.sid=digest(security.session_key())
  if not sql('select 1 from sessions where id=? and until>? and zone=?',f.g.sid,time.time(),security.zone()).fetchone():f.abort(401)
  security.sensitive()
 @app.get('/')
 def homepage():return f.send_file(_dist_dir/'index.html')
 @app.get('/<filename>')
 def classic_asset(filename):
- if filename not in {'classic.css','theme.js','monitor.js','nacl.js','share.html','share.js'}:f.abort(404)
+ if filename not in {'classic.css','theme.js','monitor.js','nacl.js','share.html','share.js','shortcut-probe.js'}:f.abort(404)
  return f.send_from_directory(_dist_dir,filename)
 
 @app.route('/api/monitor/<path_name>',methods=['GET','POST'])
@@ -116,7 +119,13 @@ def action():
  if op=='confirm' and not isinstance(x.get('code'),str):f.abort(400)
  if op in ['project','client'] and not 1<=len(name)<=48:f.abort(400)
  try:
-  if op=='logout':sql('delete from sessions where id=?',f.g.sid)
+  if op=='logout':
+   sql('delete from sessions where id=?',f.g.sid)
+   if security.browser():
+    @f.after_this_request
+    def clear_session(response):
+     response.delete_cookie(security.cookie_name('sid'),secure=security.zone()=='public',httponly=True,samesite='Strict')
+     return response
   elif op=='layout':put('layout',json.dumps(x['value']))
   elif op=='project':sql('insert into projects(name) values(?)',name)
   elif op=='client':

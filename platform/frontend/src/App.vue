@@ -16,7 +16,10 @@ import {Activity,Download,KeyRound,LogOut,Settings2} from 'lucide-vue-next'
 
 const METHOD_LABELS:Record<string,string>={passkey:'通行密钥',totp:'TOTP 验证器',email:'邮箱验证码'}
 const pkSupported=canUsePasskey()
-const token=ref(sessionStorage.sid||''), a=ref<any>(),err=ref(''),pw=ref(''),code=ref(''),secret=ref(''),secretFile=ref(''),qr=ref<any>(),tab=ref(0),project=ref(0),name=ref(''),client=ref(''),allow=ref(false),edit=ref(false)
+import {configureRequest, request} from './request'
+sessionStorage.removeItem('sid')
+localStorage.removeItem('trusted')
+const authenticated=ref(false), a=ref<any>(),err=ref(''),pw=ref(''),code=ref(''),secret=ref(''),secretFile=ref(''),qr=ref<any>(),tab=ref(0),project=ref(0),name=ref(''),client=ref(''),allow=ref(false),edit=ref(false)
 const widgets=['设备状态','网络质量','存储空间','最近事件','无线终端','本月流量'],layout=ref<any[]>([]),defaults=()=>widgets.map((name,id)=>({id,name,wide:id===0||id===5,show:true}))
 const hosts=computed<any[]>(()=>Object.values(a.value?.data||{})),up=(d:any)=>d.enabled&&d.ok&&Date.now()/1000-d.t<Math.max(150,(d.effective_interval||d.interval)*2+30)
 const remember=ref(false),draft=ref<any>(),zone=ref('private'),hint=ref('')
@@ -38,44 +41,44 @@ function applyPrefs(p:any,redirect=false){
  const foot=document.querySelector('#monitor aside footer') as HTMLElement|null
  if(foot)foot.hidden=!!p.hide_footer
  clearInterval(pollTimer)
- if(p.refresh_sec>0)pollTimer=setInterval(()=>{if(token.value&&(tab.value===0||tab.value===9)&&!document.hidden)load()},p.refresh_sec*1000)
+ if(p.refresh_sec>0)pollTimer=setInterval(()=>{if(authenticated.value&&(tab.value===0||tab.value===9)&&!document.hidden)load()},p.refresh_sec*1000)
  if(redirect&&(!location.hash||location.hash==='#')&&p.default_page&&p.default_page!=='#home')location.hash=p.default_page
 }
 
+let countdownTimer:number|undefined
 function countdown(seconds:number){
  wait.value=seconds
  const end=Date.now()+seconds*1000
- const timer=setInterval(()=>{wait.value=Math.max(0,Math.ceil((end-Date.now())/1000));if(!wait.value)clearInterval(timer)},1000)
+ clearInterval(countdownTimer)
+ countdownTimer=window.setInterval(()=>{wait.value=Math.max(0,Math.ceil((end-Date.now())/1000));if(!wait.value)clearInterval(countdownTimer)},1000)
 }
 
 async function api(path:string,x?:any,retry=true):Promise<any>{
- let r=await fetch('/api/'+path,{method:x?'POST':'GET',headers:{'Content-Type':'application/json','X-Session':token.value},body:x?JSON.stringify(x):undefined})
- if(r.status===428&&retry){await reauth();return api(path,x,false)}
+ const r=await request(path,{method:x?'POST':'GET',headers:{'Content-Type':'application/json'},body:x?JSON.stringify(x):undefined},retry)
  if(r.status===429 && (path==='login'||path.startsWith('passkey/login'))){
   const seconds=Number(r.headers.get('Retry-After'))
   if(seconds)countdown(seconds)
   throw Error(seconds?'':'请求频繁，请稍后重试')
  }
  if(!r.ok){
-  if(r.status===401){sessionStorage.removeItem('sid');if(a.value)location.reload();token.value='';a.value=null}
   throw Error(({400:'密码、验证码或配置无效',503:'服务或验证邮件暂不可用',401:'请重新登录，检查密码和验证信息',409:'操作冲突（名称重复、项目非空或为唯一公网验证方式）',429:'请稍后再试',403:'当前入口不可操作'} as any)[r.status]||'操作失败，请检查输入或服务状态')
  }
  return r.json()
 }
 
 async function checkAuthMethods(){
- if(!pkSupported){passkeyLogin.value=false;return}
+
  try{
-  const r=await fetch('/api/auth/methods')
-  if(r.ok){const d=await r.json();passkeyLogin.value=!!d.passkey_login}
+  const r=await request('auth/methods')
+  if(r.ok){const d=await r.json();passkeyLogin.value=pkSupported&&!!d.passkey_login;if(d.active&&!authenticated.value){authenticated.value=true;await load(true)}}
  }catch{passkeyLogin.value=false}
 }
 
 async function load(init=false){
  try{
-  if(!token.value)return
+  if(!authenticated.value)return
   let d=await api('dashboard')
-  if(!token.value)return
+  if(!authenticated.value)return
   a.value=d
   if(init){
    zone.value=d.security.zone
@@ -112,7 +115,13 @@ function reauth():Promise<void>{
   reauthDlg.value?.showModal()
  })
 }
-;(window as any).reauth=reauth
+configureRequest(reauth,()=>{
+ authenticated.value=false
+ if(reauthResolve)closeReauth(false)
+ if(a.value)location.reload()
+ a.value=null
+})
+;(window as any).observeRequest=request
 ;(window as any).observeAiMount=(el:HTMLElement,opts:any)=>{
  const sub=createApp(AiConfigAssist,{
   scene:opts.scene,
@@ -133,7 +142,7 @@ async function reauthWithPasskeyDirect(){
   const b=await api('security',{op:'passkey_step_begin'},false)
   const credential=await getPasskey(b.webauthn)
   await api('security',{op:'passkey_step_complete',challenge:b.challenge,credential},false)
-  closeReauth(true)
+  if(s===reauthState.value)closeReauth(true)
  }catch(e:any){s.err=e.message||'通行密钥验证失败'}
  finally{s.busy=false}
 }
@@ -157,7 +166,7 @@ async function reauthVerifyPasskey(){
   const b=await api('security',{op:'verify',password:s.pw,method:'passkey'},false)
   const credential=await getPasskey(b.webauthn)
   await api('security',{op:'verify',password:s.pw,method:'passkey',challenge:b.challenge,credential},false)
-  closeReauth(true)
+  if(s===reauthState.value)closeReauth(true)
  }catch(e:any){s.err=e.message||'通行密钥验证失败'}
  finally{s.busy=false}
 }
@@ -169,7 +178,7 @@ async function submitReauth(){
  try{
   if(!s.stage){
    const r=await api('security',{op:'verify',password:s.pw},false)
-   if(r.ok){closeReauth(true);return}
+   if(r.ok){if(s===reauthState.value)closeReauth(true);return}
    s.stage=true
    s.methods=r.methods||(r.totp?['totp']:['email'])
    s.method=r.method||s.methods[0]
@@ -180,7 +189,7 @@ async function submitReauth(){
   if(s.method==='passkey'){s.busy=false; await reauthVerifyPasskey(); return}
   if(s.method==='email'&&!s.challenge){s.busy=false; await reauthSendEmail(); return}
   const r=await api('security',{op:'verify',password:s.pw,method:s.method,code:s.code.trim(),challenge:s.challenge||undefined},false)
-  if(r.ok)closeReauth(true)
+  if(r.ok&&s===reauthState.value)closeReauth(true)
  }catch(e:any){s.err=e.message}
  finally{s.busy=false}
 }
@@ -247,9 +256,8 @@ function selectLoginMethod(m:string){
 }
 
 async function finishLogin(x:any){
- if(!x.token)throw Error('验证未完成')
- if(x.trusted)localStorage.trusted=x.trusted
- token.value=sessionStorage.sid=x.token
+ if(!x.ok)throw Error('验证未完成')
+ authenticated.value=true
  pw.value=code.value=''; resetLoginStage()
  await load(true)
 }
@@ -296,7 +304,7 @@ async function login(){
  try{
   const payload:any=stage.value
    ?{password:pw.value,method:loginMethod.value,code:code.value.trim(),challenge:emailChallenge.value||undefined,remember:remember.value}
-   :{password:pw.value,trusted:localStorage.trusted,remember:remember.value}
+   :{password:pw.value,remember:remember.value}
   const x=await api('login',payload)
   if(x.choose||x.challenge||x.totp){
    stage.value=true
@@ -318,7 +326,7 @@ async function act(op:string,id?:number){
  try{
   if(['issue','remove','drop','revoke'].includes(op)&&!confirm('确认操作？签发新密钥会立即替换旧密钥。'))return
   let x=await api('action',{op,id,name:op==='project'?name.value:client.value,status:allow.value,value:op==='layout'?layout.value:undefined,code:code.value})
-  if(op==='logout'){sessionStorage.removeItem('sid');location.reload();return}
+  if(op==='logout'){location.reload();return}
   if(x.secret){
    secret.value=x.secret
    secretFile.value=op==='confirm'?'observe-recovery-codes-'+new Date().toISOString().slice(0,10)+'.txt':''
@@ -373,10 +381,9 @@ watch(a,async value=>{
 onMounted(()=>{
  route();window.addEventListener('hashchange',route)
  applyPrefs(prefs.value,false)
- if(token.value)load(true)
- else checkAuthMethods()
+ checkAuthMethods()
 })
-onUnmounted(()=>{clearInterval(pollTimer);window.removeEventListener('hashchange',route)})
+onUnmounted(()=>{clearInterval(countdownTimer);if(reauthResolve)closeReauth(false);clearInterval(pollTimer);window.removeEventListener('hashchange',route)})
 </script>
 <template>
 <dialog ref="reauthDlg" id="reauth" @cancel.prevent="closeReauth(false)">
@@ -465,11 +472,11 @@ onUnmounted(()=>{clearInterval(pollTimer);window.removeEventListener('hashchange
 <form @submit.prevent="act('project')"><input required v-model="name" placeholder="新项目名称"><button>创建项目</button></form></article>
 <article><b>应用与访问密钥</b><p>状态只读用于预置接口。请在接口中心为应用选择可访问的设备和链路。</p>
 <form @submit.prevent="act('client',project)"><input required v-model="client" placeholder="应用名称"><label><input type="checkbox" v-model="allow">状态只读</label><button class="primary">添加应用</button></form>
-<section class="line" v-for="c in a.clients.filter(x=>x.p===project)"><b>{{c.name}}</b><small>{{c.scope==='status'?'状态只读':'按接口授权'}} · {{c.active?'密钥生效中':'无密钥'}}</small><div><button @click="act('issue',c.id)">签发密钥</button><button @click="act(c.active?'revoke':'remove',c.id)">{{c.active?'撤销':'删除'}}</button></div></section>
+<section class="line" v-for="c in a.clients.filter((x:{p:number,scope:string})=>x.p===project)"><b>{{c.name}}</b><small>{{c.scope==='status'?'状态只读':'按接口授权'}} · {{c.active?'密钥生效中':'无密钥'}}</small><div><button @click="act('issue',c.id)">签发密钥</button><button @click="act(c.active?'revoke':'remove',c.id)">{{c.active?'撤销':'删除'}}</button></div></section>
 <details><summary>跨项目授权 · 允许指定应用在其他项目查询全局状态</summary>
-<template v-for="c in a.clients.filter(x=>x.p===project&&x.scope==='status')">
-<section v-for="p in a.projects.filter(x=>x.id!==project)">{{c.name}} → {{p.name}}
-<button v-if="a.security.grants.some(g=>g.client===c.id&&g.project===p.id)" @click="security('unshare',c.id,p.id)">取消共享</button><button v-else @click="security('share',c.id,p.id)">授权</button></section></template></details>
+<template v-for="c in a.clients.filter((x:{p:number,scope:string})=>x.p===project&&x.scope==='status')">
+<section v-for="p in a.projects.filter((x:{id:number})=>x.id!==project)">{{c.name}} → {{p.name}}
+<button v-if="a.security.grants.some((g:{client:number,project:number})=>g.client===c.id&&g.project===p.id)" @click="security('unshare',c.id,p.id)">取消共享</button><button v-else @click="security('share',c.id,p.id)">授权</button></section></template></details>
 <pre>GET /api/v1/status?project={{project}}
 Authorization: Bearer &lt;应用密钥&gt;</pre></article></template>
 <Services v-if="tab===11 && a" :a="a" :api="api"/>

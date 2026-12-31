@@ -122,6 +122,16 @@ if __name__ == '__main__':
   with ThreadPoolExecutor(4) as pool:
    assert list(pool.map(consume_once,range(4))).count(b'challenge')==1
   # 1. Existing regression checks
+  browser={**private,'X-Observe-Browser':'1'}
+  response=c.post('/api/login',json={'password':'sample'},headers=browser)
+  assert response.json=={'ok':True}
+  cookie=response.headers['Set-Cookie']
+  assert 'HttpOnly' in cookie and 'SameSite=Strict' in cookie
+  assert c.get('/api/auth/methods',headers=browser).json['active']
+  assert c.get('/api/dashboard',headers=private).status_code==401
+  post({**browser,'Origin':'https://other.example.org'},'action',403,op='logout')
+  post(browser,'action',op='logout')
+  assert not c.get('/api/auth/methods',headers=browser).json['active']
   login(private);login(public)
   assert c.get('/api/monitor/settings',headers={**public,'X-Session':private['X-Session']}).status_code==401
   post(public,'action',428,op='project',name='test')
@@ -225,6 +235,14 @@ if __name__ == '__main__':
   r_tr=post(public,password='sample',trusted=pl_res['trusted'])
   assert 'token' in r_tr
 
+  web={**public,'X-Observe-Browser':'1'}
+  begin=post(web,'passkey/login/begin')
+  cred=auth_fn(begin['webauthn'],'https://public.example.org')
+  response=c.post('/api/passkey/login/complete',headers=web,json=dict(challenge=begin['challenge'],credential=cred,remember=True))
+  cookies=response.headers.getlist('Set-Cookie')
+  assert response.json=={'ok':True} and len(cookies)==2
+  assert all(cookie.startswith('__Host-observe_') and 'HttpOnly' in cookie and 'Secure' in cookie and 'SameSite=Strict' in cookie for cookie in cookies)
+  assert post(web,password='sample')=={'ok':True}
   # Wrong origin inside clientDataJSON must fail
   bad_beg=post(public,'passkey/login/begin')
   bad_cred=auth_fn(bad_beg['webauthn'],'https://evil.example.org')
