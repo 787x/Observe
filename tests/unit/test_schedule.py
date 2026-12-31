@@ -910,3 +910,30 @@ def test_purge_discards_inflight_sample_and_heartbeat(monkeypatch, tmp_path):
             for table in ('heartbeats','samples','state','devices'):
                 assert not c.execute(f"select 1 from {table} where k='old'" if table!='devices'
                                      else "select 1 from devices where id='old'").fetchone()
+
+
+def test_smtp_delivery_releases_fleet_lock(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    tmp = _load_fresh_collector(monkeypatch, tmp_path)
+    with contextlib.chdir(tmp):
+        import observe, fleet
+        entered, resume = Event(), Event()
+        cfg = observe.config()
+        cfg['smtp']['enabled'] = True
+        monkeypatch.setattr(observe, 'config', lambda: cfg)
+        def slow_send(*args):
+            entered.set()
+            resume.wait(5)
+        monkeypatch.setattr(observe, 'send', slow_send)
+        with contextlib.closing(observe.db()) as c, c:
+            c.execute("insert into queue(t,title,body) values(1,'title','body')")
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(observe.tick, [])
+            try:
+                assert entered.wait(3)
+                assert fleet.lock.acquire(timeout=1)
+                fleet.lock.release()
+            finally:
+                resume.set()
+            result.result(timeout=3)

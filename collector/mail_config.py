@@ -33,4 +33,3 @@ def save_settings(cfg):
   os.replace(tmp.name,'settings.json')
  finally:
   Path(tmp.name).unlink(missing_ok=True)
-
