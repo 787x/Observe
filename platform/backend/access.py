@@ -28,8 +28,8 @@ def mint(c,kind,ttl,route=0,version=0):
  now=int(time.time());key=secrets.token_urlsafe(32)
  sql('delete from tokens where expires<=?',now)
  # Enforce the per-client ceiling in the insert, including concurrent OAuth grants.
- if not sql('insert into tokens select ?,?,?,?,?,?,? where (select count(*) from tokens where c=? and kind=? and parent=?)<600',
-            digest(key),c['id'],c['digest'],kind,route,version,now+ttl,c['id'],kind,c['digest']).rowcount:
+ if not sql('insert into tokens select ?,?,?,?,?,?,? where (select count(*) from tokens where c=? and kind=? and parent=?)<?',
+            digest(key),c['id'],c['digest'],kind,route,version,now+ttl,c['id'],kind,c['digest'],cfg_env.limit('TOKEN_LIMIT',600,100000)).rowcount:
   f.abort(429)
  return key
 @rollback_on_error(lambda:db())
@@ -39,10 +39,18 @@ def manage():
  c=sql('select * from clients where id=?',x.get('id')).fetchone()
  if not c:f.abort(404)
  i=c['id'];out=dict(ok=True)
- if op in ('save','clear'):
+ if op=='device_read':
+  cfg=settings(i)
+  if cfg['method']!='device' or type(x.get('read')) is not bool:f.abort(400)
+  cfg['device_read']=x['read']
+  sql('update permissions set config=? where c=?',json.dumps(cfg),i)
+  out['config']=cfg
+  op+=' on' if cfg['device_read'] else ' off'
+ elif op in ('save','clear'):
   if op=='save':
    cfg={k:x.get(k) for k in ['method','devices','links','rpm']}
-   if cfg['method'] not in ['key','oauth','device','hmac'] or type(cfg['rpm'])!=int or not 1<=cfg['rpm']<=600:f.abort(400)
+   if cfg['method'] not in ['key','oauth','device','hmac'] or type(cfg['rpm'])!=int or not 1<=cfg['rpm']<=cfg_env.limit('MAX_RPM',600,60000):f.abort(400)
+   if cfg['method']=='device':cfg['device_read']=x.get('device_read') is True
    for k in ('devices','links'):
     if not isinstance(cfg[k],list) or not all(isinstance(v,str) for v in cfg[k]):f.abort(400)
    sql('insert or replace into permissions values(?,?)',i,json.dumps(cfg))
@@ -82,7 +90,7 @@ def client_budget(c):
  consume(f"{f.request.endpoint}:{c['id']}:{f.g.kind}",settings(c['id'])['rpm'])
 
 def oauth():
- consume('oauth-source:'+security.source_ip(),60)
+ consume('oauth-source:'+security.source_ip(),cfg_env.limit('OAUTH_SOURCE_RPM',60,60000))
  a=f.request.authorization
  if f.request.form.get('grant_type')!='client_credentials':return dict(error='unsupported_grant_type'),400
  if f.request.form.get('scope','read')!='read':return dict(error='invalid_scope'),400

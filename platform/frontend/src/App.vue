@@ -17,6 +17,9 @@ import {Activity,Download,KeyRound,LogOut,Settings2} from 'lucide-vue-next'
 const METHOD_LABELS:Record<string,string>={passkey:'通行密钥',totp:'TOTP 验证器',email:'邮箱验证码'}
 const pkSupported=canUsePasskey()
 import {configureRequest, request} from './request'
+const oldSession=!!sessionStorage.getItem('sid')||!!localStorage.getItem('trusted')
+const authChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('observe-auth'):null
+if(authChannel)authChannel.onmessage=()=>location.reload()
 sessionStorage.removeItem('sid')
 localStorage.removeItem('trusted')
 const authenticated=ref(false), a=ref<any>(),err=ref(''),pw=ref(''),code=ref(''),secret=ref(''),secretFile=ref(''),qr=ref<any>(),tab=ref(0),project=ref(0),name=ref(''),client=ref(''),allow=ref(false),edit=ref(false)
@@ -257,6 +260,7 @@ function selectLoginMethod(m:string){
 
 async function finishLogin(x:any){
  if(!x.ok)throw Error('验证未完成')
+ authChannel?.postMessage('login')
  authenticated.value=true
  pw.value=code.value=''; resetLoginStage()
  await load(true)
@@ -332,9 +336,14 @@ function requestLogout(){
 
 async function act(op:string,id?:number){
  try{
-  if(['issue','remove','drop','revoke'].includes(op)&&!confirm('确认操作？签发新密钥会立即替换旧密钥。'))return
+  if(op==='remove'){
+   const impact=await api('action',{op:'remove_preview',id})
+   const choice=prompt('关联文件 '+impact.files+' 个。保留数据可让应用保持撤销状态，原文件到期规则继续生效。永久删除会使关联文件立即过期，并清理 NAS / S3 副本，本地回滚无法恢复。输入应用编号 '+id+' 确认永久删除。','保留数据')
+   if(choice!==String(id))return
+  }
+  if(['issue','drop','revoke'].includes(op)&&!confirm('确认操作？签发新密钥会立即替换旧密钥。'))return
   let x=await api('action',{op,id,forget_device:op==='logout'?forgetDevice.value:undefined,name:op==='project'?name.value:client.value,status:allow.value,value:op==='layout'?layout.value:undefined,code:code.value})
-  if(op==='logout'){location.reload();return}
+  if(op==='logout'){authChannel?.postMessage('logout');location.reload();return}
   if(x.secret){
    secret.value=x.secret
    secretFile.value=op==='confirm'?'observe-recovery-codes-'+new Date().toISOString().slice(0,10)+'.txt':''
@@ -389,9 +398,10 @@ watch(a,async value=>{
 onMounted(()=>{
  route();window.addEventListener('hashchange',route)
  applyPrefs(prefs.value,false)
+ if(oldSession)err.value='登录方式已升级，请重新登录并按需信任此设备。'
  checkAuthMethods()
 })
-onUnmounted(()=>{clearInterval(countdownTimer);if(reauthResolve)closeReauth(false);clearInterval(pollTimer);window.removeEventListener('hashchange',route)})
+onUnmounted(()=>{authChannel?.close();clearInterval(countdownTimer);if(reauthResolve)closeReauth(false);clearInterval(pollTimer);window.removeEventListener('hashchange',route)})
 </script>
 <template>
 <dialog ref="reauthDlg" id="reauth" @cancel.prevent="closeReauth(false)">
@@ -490,7 +500,7 @@ onUnmounted(()=>{clearInterval(countdownTimer);if(reauthResolve)closeReauth(fals
 <form @submit.prevent="act('project')"><input required v-model="name" placeholder="新项目名称"><button>创建项目</button></form></article>
 <article><b>应用与访问密钥</b><p>状态只读用于预置接口。请在接口中心为应用选择可访问的设备和链路。</p>
 <form @submit.prevent="act('client',project)"><input required v-model="client" placeholder="应用名称"><label><input type="checkbox" v-model="allow">状态只读</label><button class="primary">添加应用</button></form>
-<section class="line" v-for="c in a.clients.filter((x:{p:number,scope:string})=>x.p===project)"><b>{{c.name}}</b><small>{{c.scope==='status'?'状态只读':'按接口授权'}} · {{c.active?'密钥生效中':'无密钥'}}</small><div><button @click="act('issue',c.id)">签发密钥</button><button @click="act(c.active?'revoke':'remove',c.id)">{{c.active?'撤销':'删除'}}</button></div></section>
+<section class="line" v-for="c in a.clients.filter((x:{p:number,scope:string})=>x.p===project)"><b>{{c.name}}</b><small>{{c.scope==='status'?'状态只读':'按接口授权'}} · {{c.active?'密钥生效中':'无密钥'}}</small><div><button @click="act('issue',c.id)">签发密钥</button><button @click="act(c.active?'revoke':'remove',c.id)">{{c.active?'撤销':'保留数据或删除'}}</button></div></section>
 <details><summary>跨项目授权 · 允许指定应用在其他项目查询全局状态</summary>
 <template v-for="c in a.clients.filter((x:{p:number,scope:string})=>x.p===project&&x.scope==='status')">
 <section v-for="p in a.projects.filter((x:{id:number})=>x.id!==project)">{{c.name}} → {{p.name}}

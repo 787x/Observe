@@ -118,6 +118,7 @@ if __name__ == '__main__':
    raw=business.q('select config from cloud').fetchone()[0]
    assert raw.startswith('sealed:v1:') and 'unit-secret' not in raw
   post('action',op='revoke',id=1)
+  assert post('action',op='remove_preview',id=1)['files']>=0
   post('action',op='remove',id=1)
   with server.app.app_context():
    assert not business.q('select 1 from objects where c=1 and (expires!=1 or local is not null)').fetchone()

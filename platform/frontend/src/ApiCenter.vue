@@ -58,7 +58,7 @@ function applyAiRoute(aiDraft){
 <div v-if="d.options.anonymous">公开资源<label v-for="(item,k) in (d.source==='links'?a.links:a.data)"><input type="checkbox" v-model="d.options.ids" :value="k">{{item.name}}</label></div>
 <p>允许调用的应用 · 如列表为空，请先在「项目与应用」中创建。</p>
 <label v-for="c in a.clients.filter(x=>x.p===p)"><input type="checkbox" v-model="d.clients" :value="c.id">{{c.name}}{{c.active?'':'（无密钥）'}}</label>
-<hr><label>每应用每分钟 <input type="number" required min="1" max="600" v-model.number="d.rpm"></label>
+<hr><label>每应用每分钟 <input type="number" required min="1" :max="db.max_rpm || 600" v-model.number="d.rpm"></label>
 <label><input type="checkbox" v-model="d.active">发布</label>
 <button class="primary" :disabled="!d.fields.length">保存版本</button></form>
 <template v-if="d.id"><h3>调用示例 · 可选参数 ?id=标识</h3>

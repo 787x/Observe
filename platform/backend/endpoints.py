@@ -1,4 +1,5 @@
 from repository import rollback_on_error
+import observe_config as cfg_env
 import security
 import flask as f,time,json,re,extensions,access
 FIELDS={'devices':['id','missing','online','paused','scheduled_off','sample','cpu','ram','disk','temperature','rx','tx'],'links':['id','avg','loss','count','received']}
@@ -19,7 +20,7 @@ def init(app, _sql, _rows, _db, _digest, _data, _log):
  app.add_url_rule('/api/catalog','manage',manage,methods=['POST'])
  app.add_url_rule('/api/v1/<int:project>/<slug>','query',query,methods=['GET'])
 def catalog():
- return dict(permissions={r[0]:access.settings(r[0]) for r in sql("select id from clients")},fields=FIELDS,routes=rows('select * from routes order by id desc'),calls=rows('select * from calls order by rowid desc limit 60'))
+ return dict(max_rpm=cfg_env.limit('MAX_RPM',600,60000),permissions={r[0]:access.settings(r[0]) for r in sql("select id from clients")},fields=FIELDS,routes=rows('select * from routes order by id desc'),calls=rows('select * from calls order by rowid desc limit 60'))
 @rollback_on_error(lambda:db())
 def manage():
  x=f.request.json;op=x.get('op')
@@ -42,7 +43,7 @@ def manage():
  elif op!='save':f.abort(400)
  try:
   p=int(x['p']);slug=x['slug'];src=x['source'];keys=x['fields'];clients=list(set(map(int,x['clients'])));rpm=int(x['rpm'])
-  if not re.fullmatch('[a-z][a-z0-9-]{0,47}',slug) or not 1<=rpm<=600 or not keys or not isinstance(keys,list) or not set(keys)<=set(FIELDS[src]):f.abort(400)
+  if not re.fullmatch('[a-z][a-z0-9-]{0,47}',slug) or not 1<=rpm<=cfg_env.limit('MAX_RPM',600,60000) or not keys or not isinstance(keys,list) or not set(keys)<=set(FIELDS[src]):f.abort(400)
  except (KeyError,ValueError,TypeError):f.abort(400)
  opts=x.get('options',{})
  if not isinstance(opts,dict):f.abort(400)
@@ -100,7 +101,7 @@ def query(project,slug):
   i=-1-int(digest(security.source_ip())[:15],16);cfg=dict(devices=opts['ids'] if r['source']!='links' else [],links=opts['ids'] if r['source']=='links' else [])
  else:
   c=access.identify(rid,r['version'] if r else 0);i=c['id'];cfg=access.settings(i)
-  if f.g.kind=='device':f.abort(403)
+  if f.g.kind=='device' and cfg.get('device_read') is not True:f.abort(403)
   if slug:
    if not r or c['p']!=project or i not in json.loads(r['clients']):f.abort(403)
   elif c['scope']!='status' or (project!=c['p'] and not sql('select 1 from grants where client=? and project=?',i,project).fetchone()):f.abort(403)
