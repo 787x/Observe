@@ -275,6 +275,8 @@ def prepare_files(release, c, state):
     groups={'history':'observe-history','numeric':'observe-work','svcctl':'observe-svcctl'}
     extra=' '.join(g for k,g in groups.items() if k in parts)
     creds={'observe':Path(c['DATA_DIR'])/'password'}
+    if 'platform' in parts:
+        creds['store-key']=ETC/'credentials/store-key'
     optional=['mail','pulse','hb-local','run-hosts','nas-key','nas-hosts']
     for node in json.loads(c['SSH_TARGETS']):
         require(re.fullmatch('[a-zA-Z0-9_-]{1,32}',node),'无效节点 ID')
@@ -303,7 +305,11 @@ def prepare_files(release, c, state):
             addr=urlsplit(c['PRIVATE_ORIGIN'])
             values.update(IP=addr.hostname,PRIVATE_PORT=str(addr.port),AUTHORITY=addr.netloc)
         template='private' if mode=='private' else 'observe'
-        write(files/'nginx.conf',render(release/f'deploy/nginx/{template}.conf.template',values))
+        site=render(release/f'deploy/nginx/{template}.conf.template',values)
+        if mode=='domain' and c.get('PUBLIC_IPV6')=='1':
+            site=site.replace(' listen 80;', ' listen 80;\n listen [::]:80;')
+            site=site.replace(' listen 443 ssl;', ' listen 443 ssl;\n listen [::]:443 ssl;')
+        write(files/'nginx.conf',site)
     write(files/'state.json',json.dumps(state))
 
 
@@ -352,7 +358,7 @@ def build(release,state,c):
         requirements=['-r','collector/requirements.txt']
         if 'platform' in parts:
             requirements+=['-r','platform/backend/requirements.txt']
-        run(py,'-m','pip','install',*requirements,cwd=release)
+        run(py,'-m','pip','install','--only-binary=:all:','-c',SRC/'deploy/python-constraints.txt',*requirements,cwd=release)
         run(py,'-B','-c','import observe_config, nacl',cwd=release,
             env={'PATH':os.environ['PATH'],**{'OBSERVE_'+k:v for k,v in c.items()}})
         front=release/'platform/frontend'
@@ -362,18 +368,33 @@ def build(release,state,c):
                 shutil.copyfile(SRC/'platform/frontend'/name,front/name)
             for name in ('src','public'):
                 shutil.copytree(SRC/'platform/frontend'/name,front/name)
-            env=os.environ.copy()
-            version = run('node','-p','process.versions.node',capture_output=True,text=True).stdout
-            major,minor,*_=map(int,version.split('.'))
-            if not (major>22 or major==22 and minor>=12 or major==20 and minor>=19):
-                run('npm','install','--prefix',release/'tools','--no-audit','--no-fund','node@22')
-                env['PATH']=str(release/'tools/node_modules/.bin')+':'+env['PATH']
-            run('npm','ci','--no-audit','--no-fund',cwd=front,env=env)
-            run('npm','run','build',cwd=front,env=env)
-            run('node','--check','dist/monitor.js',cwd=front,env=env)
-            shutil.rmtree(front/'node_modules')
-            if (release/'tools').exists():
-                shutil.rmtree(release/'tools')
+            # npm and Vite execute project code. Give them only a temporary build tree.
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=release) as directory:
+                work=Path(directory)
+                build_dir=work/'platform/frontend'
+                shutil.copytree(front,build_dir)
+                (work/'collector').mkdir()
+                shutil.copyfile(release/'collector/index.html',work/'collector/index.html')
+                for path in [work,*work.rglob('*')]:
+                    shutil.chown(path,user='nobody',group='nogroup')
+                env={'HOME':directory,'PATH':os.environ['PATH']}
+                opts=dict(user='nobody',group='nogroup',extra_groups=[],cwd=build_dir,env=env)
+                version=run('node','-p','process.versions.node',capture_output=True,text=True,**opts).stdout
+                major,minor,*_=map(int,version.split('.'))
+                if not (major>22 or major==22 and minor>=12 or major==20 and minor>=19):
+                    arch=run('node','-p','process.arch',capture_output=True,text=True,**opts).stdout.strip()
+                    require(arch in ('x64','arm64','arm','ppc64','s390x'),'请安装受支持的 Node.js')
+                    run('npm','install','--prefix',work/'tools','--ignore-scripts','--no-audit','--no-fund',
+                        f'node-linux-{arch}@22.24.0',**opts)
+                    env['PATH']=str(work/'tools/node_modules/.bin')+':'+env['PATH']
+                run('npm','ci','--ignore-scripts','--no-audit','--no-fund',**opts)
+                run('npm','run','build',**opts)
+                run('node','--check','dist/monitor.js',**opts)
+                dist=build_dir/'dist'
+                require(dist.resolve()==dist and all(not p.is_symlink() and (p.is_file() or p.is_dir())
+                        for p in dist.rglob('*')),'前端构建产物包含非法路径')
+                shutil.copytree(dist,front/'dist')
         else:
             # Standalone collector settings need only TweetNaCl.
             import urllib.request
@@ -401,17 +422,21 @@ def issue(c, state):
         client=acme/'bin/certbot'
         if not (acme/'.ready').exists():
             run(sys.executable,'-m','venv',acme)
-            run(acme/'bin/python','-m','pip','install','certbot>=5.4')
+            run(acme/'bin/python','-m','pip','install','--only-binary=:all:','-r',SRC/'deploy/acme-requirements.txt')
             write(acme/'.ready','ok')
         webroot=Path('/var/www/observe-acme')
         webroot.mkdir(parents=True,exist_ok=True)
         spec=['--ip-address',host,'--preferred-profile','shortlived'] if state['mode']=='ip' else ['-d',host]
+        ipv6=' listen [::]:80;' if state['mode']=='domain' and c.get('PUBLIC_IPV6')=='1' else ''
         previous=SITE.read_text() if SITE.exists() else ''
         # Preserve any running HTTPS listener while serving only ACME on port 80.
-        if f'server_name {host};' not in previous or 'observe-acme' not in previous:
-            write(SITE,previous+f"""
+        # Replace only our managed HTTP block, keeping the TLS listener intact.
+        http=re.compile(r'(?ms)^server\s*\{\s*listen 80;.*?^\}')
+        temporary=http.sub('',previous)
+        if temporary!=previous or f'server_name {host};' not in previous:
+            write(SITE,temporary+f"""
 server {{
- listen 80;
+ listen 80;{ipv6}
  server_name {host};
  location ^~ /.well-known/acme-challenge/ {{ root {webroot}; }}
  location / {{ return 404; }}
@@ -445,7 +470,16 @@ def enabled(state):
     return [n for n,on in state.get('units',{}).items() if on]
 
 
-def stop(state):
+def stop(state,partial=False):
+    if partial:
+        # Unknown units are normal before daemon-reload. A running unit must stop.
+        for name in enabled(state)+[n for n in ('observe-history.service','observe-renew.service') if n in state['units']]:
+            try:
+                run('systemctl','stop',name,capture_output=True)
+            except subprocess.CalledProcessError:
+                status=subprocess.run(['systemctl','is-active',name],capture_output=True,text=True)
+                require(status.stdout.strip() in ('inactive','failed','unknown'),'无法停止 '+name)
+        return
     names=enabled(state)
     if names:
         run('systemctl','stop',*names)
@@ -468,30 +502,50 @@ def snapshot(release, state):
 
 
 def restore(backup,state):
-    for part,p in zip(USERS,state['paths']):
-        if part not in state['parts']:
-            continue
-        path=Path(p)
-        require((backup/part).is_dir() and not path.is_symlink(),'备份不完整')
-        # Stage beside the live directory before swapping on the same filesystem.
-        tmp=path.with_name(path.name+'.restore-'+secrets.token_hex(5))
-        run('cp','-a','--reflink=auto',backup/part,tmp)
-        prior=tmp.with_suffix('.prior-'+secrets.token_hex(5))
-        path.rename(prior)
-        try:
+    pairs=[(backup/part,Path(p)) for part,p in zip(USERS,state['paths']) if part in state['parts']]
+    pairs.append((backup/'credentials',ETC/'credentials'))
+    release=(backup/'release').read_text()
+    require(release.isdigit(),'无效备份标识')
+    pairs.append((backup/'managed',RELEASES/release/'managed'))
+    staged=[]
+    swapped=[]
+    try:
+        for source,path in pairs:
+            require(source.is_dir() and not source.is_symlink() and not path.is_symlink(),'备份不完整')
+            tmp=path.with_name(path.name+'.restore-'+secrets.token_hex(8))
+            staged.append((tmp,path))
+            run('cp','-a','--reflink=auto',source,tmp)
+        for tmp,path in staged:
+            prior=path.with_name(path.name+'.prior-'+secrets.token_hex(8)) if path.exists() else None
+            if prior:
+                path.rename(prior)
+            swapped.append((path,prior))
             tmp.rename(path)
-        except BaseException:
-            prior.rename(path)
-            raise
-        shutil.rmtree(prior)
+    except BaseException:
+        for path,prior in reversed(swapped):
+            if path.exists():
+                path.rename(path.with_name(path.name+'.failed-'+secrets.token_hex(8)))
+            if prior:
+                prior.rename(path)
+        raise
+    finally:
+        for tmp,_ in staged:
+            if tmp.is_dir():
+                shutil.rmtree(tmp,ignore_errors=True)
+    for _,prior in swapped:
+        if prior:
+            shutil.rmtree(prior)
 
 
-def seed(state):
+def seed(state,created=None):
     for part,p in zip(USERS,state['paths']):
         if part not in state['parts']:
             continue
         path=Path(p)
-        path.mkdir(mode=0o700,exist_ok=True)
+        if not path.exists():
+            path.mkdir(mode=0o700)
+            if created is not None:
+                created.append(path)
         shutil.chown(path,user=USERS[part],group=USERS[part])
         path.chmod(0o700)
         if part=='collector':
@@ -535,7 +589,8 @@ def switch(target, previous):
     files=target/'managed'
     for name in set(previous.get('units',{}))-set(state['units']):
         if previous['units'][name]:
-            run('systemctl','disable',name)
+            if (UNITS/name).exists():
+                run('systemctl','disable',name)
         (UNITS/name).unlink(missing_ok=True)
     for name in state['units']:
         write(UNITS/name,(files/name).read_text(),0o644)
@@ -561,6 +616,7 @@ def transaction(target,old_release,rollback=None):
     new=load(target)
     saved=None
     changed=False
+    created=[]
     try:
         if old:
             stop(old)
@@ -568,32 +624,55 @@ def transaction(target,old_release,rollback=None):
         if rollback:
             restore(rollback,new)
         else:
-            seed(new)
+            seed(new,created)
+            key=ETC/'credentials/store-key'
+            if 'platform' in new['parts'] and not key.exists():
+                if 'platform' in old.get('parts',[]):
+                    require('store-key:' not in (old_release/'managed/observe-v2.service').read_text(),
+                            '缺失密钥，需配套恢复凭据')
+                write(key,secrets.token_hex(32))
         changed=True
         switch(target,old)
-    except BaseException:
-        if old:
-            print('切换失败，恢复上一版本',file=sys.stderr)
+        if rollback:
+            # Keep the safety snapshot, but never select it as the next backward step.
+            write(saved/'forward-only','1')
+            for part,p in zip(USERS,old['paths']):
+                if part in old['parts'] and part not in new['parts']:
+                    Path(p).rename(Path(p+'.retired-'+saved.name))
+    except BaseException as failure:
+        try:
             if changed:
-                # A partially installed new unit may not yet exist in systemd.
-                known = {name:on for name,on in new['units'].items() if (UNITS/name).is_file()}
-                stop(dict(units=known))
-            if saved:
-                restore(saved,old)
-            switch(old_release,new if changed else old)
-            if saved:
-                # Failed attempts must not become the next manual rollback target.
-                shutil.rmtree(saved)
+                stop(new,partial=True)
+            if old:
+                print('切换失败，恢复上一版本',file=sys.stderr)
+                if saved:
+                    restore(saved,old)
+                switch(old_release,new if changed else old)
+                if saved:
+                    shutil.rmtree(saved)
+            for path in created:
+                if path.is_dir() and not path.is_symlink():
+                    path.rename(path.with_name(path.name+'.failed-'+target.name))
+        except BaseException as recovery:
+            raise RuntimeError(f'部署失败 ({failure})，恢复未完成 ({recovery})，保留快照 {saved}') from recovery
         raise
+
+
+def rollback_candidates(current):
+    return sorted((p for p in BACKUPS.iterdir() if p.name.isdigit() and (p/'release').is_file()
+                   and not (p/'forward-only').exists() and (p/'release').read_text().isdigit()
+                   and int((p/'release').read_text())<int(current.name)),reverse=True)
 
 
 def prune():
     releases=sorted((p for p in RELEASES.iterdir() if p.name.isdigit()),reverse=True)
     keep={CURRENT.resolve()}
     backups=sorted((p for p in BACKUPS.iterdir() if p.name.isdigit() and (p/'release').exists()),reverse=True)
+    # Preserve older rollback points before redundant or forward-only snapshots.
+    older=rollback_candidates(CURRENT.resolve())
+    backups=older+[p for p in backups if p not in older]
     for b in backups[:3]:
-        if len(keep)<3:
-            keep.add(RELEASES/(b/'release').read_text())
+        keep.add(RELEASES/(b/'release').read_text())
     for p in releases:
         if len(keep)<3:
             keep.add(p)
@@ -619,7 +698,7 @@ def main():
     if not args.check:
         require(os.geteuid()==0 and Path('/run/systemd/system').exists() and shutil.which('apt-get'),
                 '需要 root、systemd 和 apt-get')
-        lock=os.open('/run',os.O_RDONLY)
+        lock=os.open('/run/observe-install.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     installed=MARK.is_file() and MARK.read_text()=='observe-v1\n'
@@ -629,8 +708,7 @@ def main():
     if args.rollback or args.upgrade:
         require(old,'没有可升级的托管版本')
     if args.rollback:
-        copies=sorted((p for p in BACKUPS.iterdir() if (p/'release').exists() and
-                       (p/'release').read_text()!=old_release.name),reverse=True)
+        copies=rollback_candidates(old_release)
         require(copies,'没有可恢复的快照')
         backup=copies[0]
         target=RELEASES/(backup/'release').read_text()

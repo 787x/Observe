@@ -1,4 +1,5 @@
 server {
+ server_tokens off;
  listen @IP@:@PRIVATE_PORT@;
  server_name @IP@;
  if ($http_host != "@AUTHORITY@") { return 444; }

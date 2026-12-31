@@ -88,6 +88,10 @@ class InstallTests(unittest.TestCase):
         dest,state=self.prepare(3,ACCESS='domain',PUBLIC_ORIGIN='https://panel.example.org',
                                 ACME_EMAIL='ops@example.org',PLATFORM_PORT='14020')
         self.assertTrue(state['auto'])
+        self.assertNotIn('[::]',(dest/'managed/nginx.conf').read_text())
+        dual,_=self.prepare(99,ACCESS='domain',PUBLIC_ORIGIN='https://panel.example.org',
+                            PUBLIC_IPV6='1',ACME_EMAIL='ops@example.org')
+        self.assertIn('listen [::]:443 ssl;', (dual/'managed/nginx.conf').read_text())
         self.assertIn('observe-renew.timer',state['units'])
         site=(dest/'managed/nginx.conf').read_text()
         self.assertIn('127.0.0.1:14020',site)
@@ -169,12 +173,13 @@ class InstallTests(unittest.TestCase):
             Path(path).mkdir()
         d.BACKUPS.mkdir(parents=True)
         (d.ETC/'credentials').mkdir(parents=True)
+        (d.ETC/'credentials/store-key').write_text('a'*64)
         password=Path(paths[0])/'password'
         password.write_text('preserve')
         db=Path(paths[1])/'platform.db'
         db.write_bytes(b'original')
         def stage(i):
-            dest,state=self.prepare(i,PROFILE='minimal')
+            dest,state=self.prepare(i,PROFILE='standard' if i==2 else 'minimal')
             state['paths']=paths
             d.write(dest/'managed/state.json',json.dumps(state))
             return dest
@@ -187,6 +192,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(args[0],'systemctl')
         def health(state,config):
             if d.CURRENT.resolve().name=='2':
+                (d.ETC/'credentials/store-key').write_text('b'*64)
                 db.write_bytes(b'changed')
                 raise ValueError('simulated failure')
         with patch.object(d,'run',fake_run),patch.object(d,'health',health),patch.object(d,'seed'):
@@ -194,18 +200,65 @@ class InstallTests(unittest.TestCase):
                 d.transaction(stage(2),prev)
             self.assertEqual(d.CURRENT.resolve(),prev)
             self.assertEqual(db.read_bytes(),b'original')
+            self.assertEqual((d.ETC/'credentials/store-key').read_text(),'a'*64)
             for i in range(3,8):
                 dest=stage(i)
                 d.transaction(dest,prev)
                 db.write_bytes(str(i).encode())
                 prev=dest
                 d.prune()
-            self.assertEqual(len(list(d.RELEASES.iterdir())),3)
+            self.assertEqual(len(list(d.RELEASES.iterdir())),4)
             self.assertEqual(len(list(d.BACKUPS.iterdir())),3)
             backup=max(d.BACKUPS.iterdir())
             d.transaction(d.RELEASES/'6',prev,backup)
             self.assertEqual(db.read_bytes(),b'6')
             self.assertEqual(password.read_text(),'preserve')
+            d.prune()
+            for version in ('5','4'):
+                backup=d.rollback_candidates(d.CURRENT.resolve())[0]
+                self.assertEqual((backup/'release').read_text(),version)
+                d.transaction(d.RELEASES/version,d.CURRENT.resolve(),backup)
+                d.prune()
+            self.assertFalse(d.rollback_candidates(d.CURRENT.resolve()))
+
+    @unittest.skipUnless(sys.platform=='linux','Linux filesystem transactions')
+    def test_failure_before_reload_then_retry(self):
+        d=self.d
+        paths=[str(self.base/k) for k in d.USERS]
+        d.BACKUPS.mkdir(parents=True)
+        (d.ETC/'credentials').mkdir(parents=True)
+        prev,old=self.prepare(PROFILE='custom',COMPONENTS='collector')
+        target,new=self.prepare(2,PROFILE='standard')
+        for release,state in ((prev,old),(target,new)):
+            state['paths']=paths
+            d.write(release/'managed/state.json',json.dumps(state))
+        real=d.run
+        real_process=subprocess.run
+        failed=False
+        def simulate(*args,**kwargs):
+            nonlocal failed
+            if args[0]=='cp':return real(*args,**kwargs)
+            if args[1]=='daemon-reload' and not failed:
+                failed=True
+                raise ValueError('reload failure')
+            if args[1:3]==('stop','observe-v2.service') and failed:
+                raise subprocess.CalledProcessError(5,args)
+        with patch.object(shutil,'chown'),patch.object(d,'run',simulate),patch.object(d,'health'),\
+             patch.object(subprocess,'run') as proc:
+            def dispatch(cmd,**kwargs):
+                if cmd[:2]==['systemctl','is-active']:
+                    return subprocess.CompletedProcess(cmd,3,'inactive')
+                return real_process(cmd,**kwargs)
+            proc.side_effect=dispatch
+            d.seed(old)
+            d.CURRENT.symlink_to(prev)
+            with self.assertRaisesRegex(ValueError,'reload failure'):
+                d.transaction(target,prev)
+            self.assertFalse(Path(paths[1]).exists())
+            self.assertEqual(d.CURRENT.resolve(),prev)
+            d.transaction(target,prev)
+            self.assertTrue(Path(paths[1]).is_dir())
+            self.assertEqual(d.CURRENT.resolve(),target)
 
 
 if __name__=='__main__':
