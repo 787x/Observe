@@ -130,3 +130,64 @@ for expected in (400,200):
         raise RuntimeError('unexpected heartbeat result')
     handler.headers['X-Observe-Proof'] = hmac.digest(b'sample',f'hb:home:{ts}:192.0.2.1'.encode(),'sha256').hex()
 """], cwd=tmp_path, env=env, check=True)
+
+
+def test_personal_service_policy(helper, monkeypatch):
+    import json
+    monkeypatch.setenv('OBSERVE_SECURITY_PROFILE','personal')
+    info = dict(Name='/web', Id='a'*64, HostConfig=dict(Privileged=False),
+                Config=dict(Labels={'com.docker.compose.project':'site'}))
+    helper.run_cmd.return_value = (0,json.dumps([info]),'')
+    assert helper.control_target('docker','web') == info['Id']
+    assert helper.control_target('docker','other') is None
+    monkeypatch.setenv('OBSERVE_DOCKER_AUTO','0')
+    assert helper.control_target('docker','web') is None
+    monkeypatch.setenv('OBSERVE_COMPOSE_PROJECTS','site')
+    assert helper.control_target('docker','web') == info['Id']
+    info['HostConfig']['Privileged'] = True
+    helper.run_cmd.return_value = (0,json.dumps([info]),'')
+    assert helper.control_target('docker','web') is None
+    monkeypatch.setenv('OBSERVE_LOG_UNITS','ssh.service')
+    helper.run_cmd.return_value = (0,'Id=ssh.service\nLoadState=loaded\nNames=ssh.service','')
+    assert helper.control_target('systemd','ssh.service',True) == 'ssh.service'
+    assert helper.control_target('systemd','ssh.service') is None
+
+
+def test_personal_networks_and_compression(monkeypatch):
+    import gzip
+    monkeypatch.syspath_prepend(str(ROOT / 'platform/backend'))
+    import ai_assist as ai
+    import fleet
+    monkeypatch.setenv('OBSERVE_SECURITY_PROFILE','personal')
+    monkeypatch.setenv('OBSERVE_SSH_NETWORKS','192.168.1.0/24')
+    dns = Mock(return_value=[(0,0,0,'',('192.168.1.8',9000))])
+    monkeypatch.setattr(ai.socket,'getaddrinfo',dns)
+    assert fleet.resolve_target('nas.lan',9000)=='192.168.1.8'
+    pool=MagicMock()
+    monkeypatch.setattr(ai.urllib3,'HTTPConnectionPool',pool)
+    response=pool.return_value.urlopen.return_value
+    response.status=200
+    response.headers={'Content-Encoding':'gzip'}
+    response.read.return_value=gzip.compress(b'{}')
+    url=ai._validate_base_url('http://192.168.1.8:9000/v1')
+    assert ai._request(url,headers={},timeout=2).json()=={}
+    response.read.return_value=gzip.compress(b'x'*(2*1024*1024+1))
+    with pytest.raises(ai.requests.RequestException):
+        ai._request(url,headers={},timeout=2)
+    monkeypatch.setenv('OBSERVE_AI_RESPONSE_MIB','3')
+    assert len(ai._request(url,headers={},timeout=2).content)==2*1024*1024+1
+    for address in ('192.168.2.1','169.254.169.254','127.0.0.1','1.1.1.1'):
+        dns.return_value=[(0,0,0,'',(address,9000))]
+        if address!='1.1.1.1':
+            with pytest.raises(ValueError):
+                fleet.resolve_target('nas.lan',9000)
+        if address!='192.168.2.1':
+            with pytest.raises(ai.requests.RequestException):
+                ai._request(url,headers={},timeout=2)
+    monkeypatch.setenv('OBSERVE_AI_PROXY','http://127.0.0.1:3128')
+    proxy=MagicMock()
+    monkeypatch.setattr(ai.urllib3,'ProxyManager',proxy)
+    proxy.return_value.connection_from_host.return_value=pool.return_value
+    ai._request('https://ai.example/v1',headers={},timeout=2)
+    proxy.return_value.connection_from_host.assert_called_with('1.1.1.1',443,scheme='https')
+    assert proxy.call_args.kwargs['assert_hostname']=='ai.example'

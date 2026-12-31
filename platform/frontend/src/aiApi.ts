@@ -57,6 +57,7 @@ export interface AiMonitorConfig {
 }
 
 export interface AiConfigState {
+  allow_reuse?: boolean
   version: number
   active_id: string
   ready: boolean

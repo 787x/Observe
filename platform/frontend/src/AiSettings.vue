@@ -165,6 +165,16 @@ async function init() {
 
 onMounted(init)
 
+const reuseTarget = computed(() => {
+  const saved = editingSaved.value
+  const url = form.value.base_url.trim().replace(/\/+$/, '')
+  if (!cfg.value?.allow_reuse || !saved?.has_key || form.value.api_key.trim() || !url ||
+      (saved.provider === form.value.provider && saved.base_url === url)) return
+  return [saved.provider, saved.base_url, form.value.provider, url]
+})
+const reuseConfirmed = ref(false)
+watch(reuseTarget, () => { reuseConfirmed.value = false }, { flush: 'sync' })
+
 async function fetchModels() {
   const version = revision
   fetchingModels.value = true
@@ -177,6 +187,7 @@ async function fetchModels() {
       provider: form.value.provider,
       base_url: form.value.base_url.trim(),
       api_key: form.value.api_key.trim() || undefined,
+      reuse_for: reuseConfirmed.value ? reuseTarget.value : undefined,
       auth_mode: form.value.auth_mode,
     })
     if (version !== revision) return
@@ -207,6 +218,7 @@ async function testFormConnection() {
       protocol: form.value.protocol,
       auth_mode: form.value.auth_mode,
       api_key: form.value.api_key.trim() || undefined,
+      reuse_for: reuseConfirmed.value ? reuseTarget.value : undefined,
     })
     if (version !== revision) return
     if (rows === rowRevision && res.config) applyHealth(cfg.value, res.config, [editingId.value])
@@ -268,6 +280,7 @@ async function save(setActive = false) {
       reasoning_effort: form.value.reasoning_effort,
       auth_mode: form.value.auth_mode,
       api_key: form.value.api_key.trim() || undefined,
+      reuse_for: reuseConfirmed.value ? reuseTarget.value : undefined,
       set_active: setActive || !cfg.value?.configs?.length,
     })
     cfg.value = res
@@ -600,6 +613,9 @@ const reasoningHint = computed(() => {
         <div class="field">
           <div class="label-row">
             <label for="aiKeyInput">API Key</label>
+            <label v-if="reuseTarget"><input type="checkbox" v-model="reuseConfirmed">
+              我确认将 {{reuseTarget[1]}} 的密钥发送给 {{reuseTarget[2]}} · {{reuseTarget[3]}}
+            </label>
             <a
               v-if="providerMeta?.key_url"
               :href="providerMeta.key_url"
