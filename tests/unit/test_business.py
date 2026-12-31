@@ -11,7 +11,8 @@ if __name__ == '__main__':
  with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
   import server,objects,business
-  c=server.app.test_client();server.app.testing=True
+  c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';server.app.testing=True
   h={'Origin':'http://127.0.0.1:13020'}
   def post(path='business',**args):
    r=c.post('/api/'+path,json=args,headers=h);assert r.status_code==200,(path,r.status_code)
@@ -33,9 +34,10 @@ if __name__ == '__main__':
   post('access',op='save',id=1,method='device',devices=[],links=[],rpm=1)
   device={'X-Device-Token':post('access',op='device',id=1)['secret']}
   assert c.post(url,json=x,headers=device).status_code==200
+  assert c.post(url,json=x,headers=device).status_code==429
   assert c.get(url,headers=device).status_code==403
   assert c.post(url.replace('/1/','/2/'),json=x,headers=device).status_code==403
-  post('access',op='save',id=1,method='key',devices=[],links=[],rpm=1)
+  post('access',op='save',id=1,method='key',devices=[],links=[],rpm=60)
   print('CRUD, type, filter, permissions PASS')
   online=False;blobs={}
   def nas(op,key,data):
@@ -87,6 +89,8 @@ if __name__ == '__main__':
   assert c.get(url2,headers=auth).data==b'cache'
   assert c.get(url+'?page=2',headers=auth).json['items']==[]
   assert c.get('/api/business?p=1',headers=h).json['usage']['1']['used']>0
+  post('access',op='save',id=1,method='key',devices=[],links=[],rpm=1)
+  assert c.get(url,headers=auth).status_code==429
   print('boundary, overflow, cache expiry, paging PASS')
   import repository,io
   with server.app.app_context():

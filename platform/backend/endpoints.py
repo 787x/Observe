@@ -1,3 +1,4 @@
+import security
 import flask as f,time,json,re,extensions,access
 FIELDS={'devices':['id','missing','online','paused','scheduled_off','sample','cpu','ram','disk','temperature','rx','tx'],'links':['id','avg','loss','count','received']}
 FIELDS.update({k:v[0] for k,v in extensions.SOURCES.items()})
@@ -92,9 +93,10 @@ def query(project,slug):
  f.g.audit=(time.monotonic(),project,rid)
  opts=json.loads(r['options']) if r else {}
  if opts.get('anonymous') is True and not any(f.request.headers.get(k) for k in ['Authorization','X-API-Key','X-Device-Token']):
-  i=0;cfg=dict(devices=opts['ids'] if r['source']!='links' else [],links=opts['ids'] if r['source']=='links' else [])
+  i=-1-int(digest(security.source_ip())[:15],16);cfg=dict(devices=opts['ids'] if r['source']!='links' else [],links=opts['ids'] if r['source']=='links' else [])
  else:
   c=access.identify(rid,r['version'] if r else 0);i=c['id'];cfg=access.settings(i)
+  if f.g.kind=='device':f.abort(403)
   if slug:
    if not r or c['p']!=project or i not in json.loads(r['clients']):f.abort(403)
   elif c['scope']!='status' or (project!=c['p'] and not sql('select 1 from grants where client=? and project=?',i,project).fetchone()):f.abort(403)
@@ -110,6 +112,8 @@ def audit(response):
   if hasattr(f.g,'call'):sql('update calls set status=?,ms=? where rowid=?',response.status_code,ms,f.g.call)
   else:
    t=int(time.time());i=getattr(f.g,'client',0)
+   sql('delete from calls where t<?',t-604800)
+   if not i:return response
    if not sql('select 1 from calls where t=? and route=? and client=? and status=? and p=?',t,r,i,response.status_code,p).fetchone():
     sql('insert into calls values(?,?,?,?,?,?)',t,p,r,i,response.status_code,ms)
  return response

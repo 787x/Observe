@@ -65,6 +65,7 @@ def data_rows(p,name,key=None):
  if not r or method not in dict(reader=['GET'],writer=['POST'],editor=['GET','POST','PATCH','DELETE'],off=[])[r[0]]:f.abort(403)
  if f.g.kind=='oauth' and method!='GET':f.abort(403)
  if f.g.kind=='device' and method!='POST':f.abort(403)
+ access.client_budget(c)
  body=f.request.get_json(silent=True) if method in ('POST','PATCH') else None
  return operate(p,name,method,key,body,f.request.args)
 def validate(fields,x):

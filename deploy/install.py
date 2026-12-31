@@ -270,7 +270,7 @@ def prepare_files(release, c, state):
         active['PRIVATE_ORIGIN']=''
     write(files/'runtime.env',env_text(active,True))
     write(files/'network.env',env_text({k:v for k,v in active.items() if k in
-          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT')},True))
+          ('PUBLIC_ORIGIN','PUBLIC_HOST','PRIVATE_IP','PLATFORM_PORT','MANAGED_CONTAINERS')},True))
     write(files/'runner.env',env_text({'AGENT_ENDPOINT':c['AGENT_ENDPOINT']},True))
     groups={'history':'observe-history','numeric':'observe-work','svcctl':'observe-svcctl'}
     extra=' '.join(g for k,g in groups.items() if k in parts)

@@ -6,3 +6,4 @@ qrcode[pil]
 jsonschema
 boto3
 webauthn>=3.1.0
+urllib3>=2

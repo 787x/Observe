@@ -38,6 +38,7 @@ if __name__ == '__main__':
 
         server.app.testing = True
         c = server.app.test_client()
+        c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private'
         h = {'Origin': 'http://127.0.0.1:13020'}
 
         # Auth required
@@ -78,6 +79,7 @@ if __name__ == '__main__':
         # SSRF validation
         assert c.post('/api/ai/config', json=dict(op='save', provider='openai', base_url='http://169.254.169.254/v1'), headers=h).status_code == 400
         assert c.post('/api/ai/config', json=dict(op='save', provider='openai', base_url='http://evil.example.com/v1'), headers=h).status_code == 400
+        os.environ['OBSERVE_LOCAL_AI_URLS'] = 'http://127.0.0.1:11434/v1'
         r_local = c.post('/api/ai/config', json=dict(op='save', name='本机 Ollama', provider='openai', base_url='http://127.0.0.1:11434/v1', model='qwen3'), headers=h)
         assert r_local.status_code == 200
         local_id = r_local.json['saved_id']
@@ -103,6 +105,13 @@ if __name__ == '__main__':
         ds_id = r_ds.json['saved_id']
         assert r_ds.json['active_id'] == ds_id
 
+        with patch.object(ai_assist, '_request') as upstream:
+            for endpoint in ('models', 'test', 'config'):
+                for change in (dict(provider='openai'), dict(base_url='https://other.example.org/v1')):
+                    payload = dict(op='save', id=ds_id, model='demo', **change)
+                    r = c.post('/api/ai/' + endpoint, json=payload, headers=h)
+                    assert r.status_code == 400
+            upstream.assert_not_called()
         # Update DeepSeek without api_key -> preserves existing key
         r_ds2 = c.post('/api/ai/config', json=dict(
             op='save', id=ds_id, name='DeepSeek 主力', provider='deepseek',
@@ -140,20 +149,20 @@ if __name__ == '__main__':
                 {'id': 'sora-2'}, {'id': 'omni-moderation-latest'}, {'id': 'davinci-002'},
             ]
         }
-        with patch.object(ai_assist.requests, 'get', return_value=FakeResp(200, mixed_models)):
+        with patch.object(ai_assist, '_request', return_value=FakeResp(200, mixed_models)):
             r_mod = c.post('/api/ai/models', json=dict(id=ds_id), headers=h)
             assert r_mod.status_code == 200
             assert r_mod.json['models'] == ['deepseek-flash', 'deepseek-v4-pro', 'mimo-v2.6-pro']
             assert r_mod.json['excluded'] == 12
 
         # 5. Connection test endpoint (/api/ai/test): success (green) & failure (red)
-        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+        with patch.object(ai_assist, '_request', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
             rt_ok = c.post('/api/ai/test', json=dict(id=ds_id), headers=h)
             assert rt_ok.status_code == 200 and rt_ok.json['ok'] is True
             ds_health = next(x for x in rt_ok.json['config']['configs'] if x['id'] == ds_id)['health']
             assert ds_health['status'] == 'ok' and ds_health['last_checked'] > 0
 
-        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(401, {'error': {'message': 'Invalid API key'}})):
+        with patch.object(ai_assist, '_request', return_value=FakeResp(401, {'error': {'message': 'Invalid API key'}})):
             rt_fail = c.post('/api/ai/test', json=dict(id=mimo_id), headers=h)
             assert rt_fail.status_code == 200 and rt_fail.json['ok'] is False
             assert '401' in rt_fail.json['error']
@@ -212,7 +221,7 @@ if __name__ == '__main__':
 
         with server.app.app_context(), \
              patch.object(ai_assist, '_send_ai_alert_email', side_effect=fake_email), \
-             patch.object(ai_assist.requests, 'post', return_value=FakeResp(503, {'error': {'message': 'overloaded'}})):
+             patch.object(ai_assist, '_request', return_value=FakeResp(503, {'error': {'message': 'overloaded'}})):
             # Non-matching minute -> does not run
             assert ai_assist.run_scheduled_checks(force=False, now_ts=t_0801) == []
             # Matching 08:00 -> runs once and sends 1 failure alert email
@@ -230,7 +239,7 @@ if __name__ == '__main__':
         t_next_0800 = int(datetime(2026, 12, 31, 8, 0, 5, tzinfo=timezone(timedelta(hours=8))).timestamp())
         with server.app.app_context(), \
              patch.object(ai_assist, '_send_ai_alert_email', side_effect=fake_email), \
-             patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+             patch.object(ai_assist, '_request', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
             res3 = ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800)
             assert len(res3) == 1 and res3[0]['ok'] is True
             assert len(sent_emails) == 2 and '恢复' in sent_emails[1][0]
@@ -252,7 +261,7 @@ if __name__ == '__main__':
                 'usage': {'total_tokens': 320},
             })
 
-        with patch.object(ai_assist.requests, 'post', side_effect=fake_post_ds):
+        with patch.object(ai_assist, '_request', side_effect=fake_post_ds):
             r_gen = c.post('/api/ai/generate', json=dict(
                 scene='device_schedule',
                 prompt='工作日晚上 11 点半到早上 7 点关机',
@@ -279,7 +288,7 @@ if __name__ == '__main__':
                 ],
             })
 
-        with patch.object(ai_assist.requests, 'post', side_effect=fake_post_mimo):
+        with patch.object(ai_assist, '_request', side_effect=fake_post_mimo):
             r_wf = c.post('/api/ai/generate', json=dict(
                 scene='workflow', prompt='每30分钟查ecs磁盘并通知', context={'p': 1}, config_id=mimo_id,
             ), headers=h)
@@ -308,7 +317,7 @@ if __name__ == '__main__':
             op='save_monitor',
             monitor=dict(enabled=True, schedule_mode='interval', interval_minutes=10080, scope='active', notify_home=True, notify_email=False),
         ), headers=h).status_code == 200
-        with server.app.app_context(), patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+        with server.app.app_context(), patch.object(ai_assist, '_request', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
             # Last check was at t_next_0800; 6 days later -> not due yet
             assert ai_assist.run_scheduled_checks(force=False, now_ts=t_next_0800 + 6 * 86400) == []
             # 7 days later (10080 minutes) -> due and runs
@@ -323,7 +332,7 @@ if __name__ == '__main__':
             resp_captured['payload'] = json
             return FakeResp(200, {'id': 'resp_1', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'OK'}]}]})
 
-        with patch.object(ai_assist.requests, 'post', side_effect=fake_test_responses):
+        with patch.object(ai_assist, '_request', side_effect=fake_test_responses):
             rt_adhoc = c.post('/api/ai/test', json=dict(
                 provider='openai', base_url='https://api.openai.com/v1',
                 model='gpt-5', protocol='responses', api_key='sk-temp-only',
@@ -333,7 +342,7 @@ if __name__ == '__main__':
             assert resp_captured['payload']['max_output_tokens'] == 32
             assert 'config' not in rt_adhoc.json
 
-        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
+        with patch.object(ai_assist, '_request', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
             rt_all = c.post('/api/ai/test', json=dict(op='run_all'), headers=h)
             assert rt_all.status_code == 200 and len(rt_all.json['results']) == 1
 
@@ -342,11 +351,10 @@ if __name__ == '__main__':
         assert r_del_active.status_code == 200
         assert r_del_active.json['active_id'] == mimo_id
 
-        # 9e. Step-up auth (428) protects POST /api/ai/config while exempting /api/ai/test & /api/ai/models
+        # 9e. Step-up protects config, test and model discovery
         with server.app.app_context():
             server.put('policyprivate', json.dumps(dict(hours=8, days=0, methods=['email'], step=True)))
             server.put('recent' + server.digest(h['X-Session']), '0')
         assert c.post('/api/ai/config', json=dict(op='activate', id=mimo_id), headers=h).status_code == 428
-        with patch.object(ai_assist.requests, 'post', return_value=FakeResp(200, {'choices': [{'message': {'content': 'OK'}}]})):
-            # Exempt from 428 step-up
-            assert c.post('/api/ai/test', json=dict(provider='openai', base_url='https://api.openai.com/v1', model='gpt-5', protocol='chat', api_key='sk-1'), headers=h).status_code == 200
+        for endpoint in ('test', 'models'):
+            assert c.post('/api/ai/' + endpoint, json=dict(id=mimo_id), headers=h).status_code == 428

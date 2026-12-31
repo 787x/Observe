@@ -101,10 +101,9 @@ def _consume_challenge(kind, zone, rp_id, key, sid=''):
  now = int(time.time())
  cid = digest(f'wa:{kind}:{zone}:{rp_id}:{sid}:{str(key or "")}')
  row = sql(
-  'select challenge from webauthn_challenges where id=? and kind=? and zone=? and rp_id=? and sid=? and expires>?',
+  'delete from webauthn_challenges where id=? and kind=? and zone=? and rp_id=? and sid=? and expires>? returning challenge',
   cid, kind, zone, rp_id, sid, now,
  ).fetchone()
- sql('delete from webauthn_challenges where id=?', cid)
  if not row:
   return None
  return base64url_to_bytes(row['challenge'])
@@ -188,8 +187,8 @@ def complete_auth(kind, zone, key, credential, sid=''):
   )
  except Exception:
   return False
- sql('update passkeys set sign_count=?, last_used=? where id=?', verified.new_sign_count, int(time.time()), cred_id)
- return True
+ return sql('update passkeys set sign_count=?, last_used=? where id=? and rp_id=? and public_key=? and sign_count=?',
+            verified.new_sign_count, int(time.time()), cred_id, rp_id, row['public_key'], row['sign_count']).rowcount == 1
 
 def delete_passkey(cred_id):
  return sql('delete from passkeys where id=?', str(cred_id or '')).rowcount > 0

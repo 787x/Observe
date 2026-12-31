@@ -11,7 +11,8 @@ if __name__ == '__main__':
  with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
   import server,endpoints,business,execution as ex,flows,runtime,mcp_gateway
-  server.app.testing=True;c=server.app.test_client();h={'Origin':'http://127.0.0.1:13020'}
+  server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';h={'Origin':'http://127.0.0.1:13020'}
   h['X-Session']=c.post('/api/login',json={'password':'sample'},headers=h).json['token']
   endpoints.data=lambda:dict(
    data={'ecs':dict(name='ECS',enabled=True,ok=True,t=1700000000,interval=60,cpu=12,ram=34,disk=20,temp=40,rx=10,tx=20),

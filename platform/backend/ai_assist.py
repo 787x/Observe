@@ -4,6 +4,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import urlparse
 import ipaddress
+import socket
+import urllib3
 import json
 import math
 import os
@@ -440,23 +442,84 @@ def _validate_base_url(url):
     parsed = urlparse(u)
     if parsed.scheme not in ('https', 'http'):
         raise ValueError('Base URL 仅支持 https://（或本机 http://127.0.0.1 / localhost）')
-    if parsed.username or parsed.password or not parsed.hostname:
+    if (parsed.username is not None or not parsed.hostname or parsed.port == 0
+            or any(c in u for c in '\\?#') or '%' in parsed.netloc
+            or not u.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in u)):
         raise ValueError('Base URL 格式无效')
-    host = parsed.hostname.lower()
-    if host in ('169.254.169.254', 'metadata.google.internal'):
-        raise ValueError('不允许访问元数据地址')
-    if parsed.scheme == 'http':
-        if host not in ('localhost', '127.0.0.1', '::1'):
-            raise ValueError('非本机地址必须使用 https://')
+    local = parsed.hostname in ('localhost', '127.0.0.1', '::1')
+    if local:
+        if u not in os.getenv('OBSERVE_LOCAL_AI_URLS', '').split(','):
+            raise ValueError('本机模型地址未获管理员授权')
+    elif parsed.scheme != 'https' or parsed.hostname == 'metadata.google.internal':
+        raise ValueError('请使用公网 HTTPS 地址')
     else:
         try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_link_local:
-                raise ValueError('不允许访问链路本地地址')
-        except ValueError as exc:
-            if '不允许' in str(exc):
-                raise
+            addr = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            pass
+        else:
+            if not _public_ip(addr):
+                raise ValueError('不允许访问非公网地址')
     return u
+
+
+def _public_ip(addr):
+    addr = getattr(addr, 'ipv4_mapped', None) or addr
+    return addr.is_global and not addr.is_multicast and not addr.is_reserved
+
+
+def _request(url, *, headers, timeout, json=None):
+    # Resolve once. The socket uses the selected IP, while TLS and Host use the original name.
+    parsed = urlparse(url)
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    local = host in ('localhost', '127.0.0.1', '::1')
+    try:
+        addresses = [ipaddress.ip_address(row[4][0]) for row in
+                     socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+        if not addresses or not all(a.is_loopback if local else _public_ip(a) for a in addresses):
+            raise requests.RequestException('禁止访问该地址')
+        ip = str(addresses[0])
+        if parsed.scheme == 'https':
+            pool = urllib3.HTTPSConnectionPool(ip, port, server_hostname=host,
+                                               assert_hostname=host, cert_reqs='CERT_REQUIRED')
+        else:
+            pool = urllib3.HTTPConnectionPool(ip, port)
+        req = requests.Request('GET' if json is None else 'POST', url, json=json,
+                               headers={**headers, 'Host': parsed.netloc, 'Accept-Encoding': 'identity'}).prepare()
+        with pool:
+            raw = pool.urlopen(req.method, req.path_url, body=req.body, headers=dict(req.headers),
+                               redirect=False, retries=False, preload_content=False,
+                               decode_content=False, timeout=timeout)
+            try:
+                if 300 <= raw.status < 400 or raw.headers.get('Content-Encoding', 'identity') != 'identity':
+                    raise requests.RequestException('上游重定向或编码不受支持')
+                limit = 2 * 1024 * 1024
+                data = raw.read(limit + 1)
+                if len(data) > limit:
+                    raise requests.RequestException('上游响应过大')
+                resp = requests.Response()
+                resp.status_code = raw.status
+                resp._content = data
+                resp.encoding = 'utf-8'
+                return resp
+            finally:
+                raw.close()
+    except urllib3.exceptions.TimeoutError as exc:
+        raise requests.Timeout() from exc
+    except (urllib3.exceptions.HTTPError, OSError, ValueError, UnicodeError) as exc:
+        raise requests.RequestException() from exc
+
+
+def _profile_key(x, saved, provider, base_url):
+    key = x.get('api_key') or ''
+    if not isinstance(key, str):
+        f.abort(400)
+    if key.strip() or not saved:
+        return key.strip()
+    if (provider, base_url) != (saved['provider'], saved['base_url']):
+        f.abort(f.make_response(f.jsonify(error='更换供应商或地址时请重新提供 API Key'), 400))
+    return saved['api_key']
 
 
 def resolve_auth(profile):
@@ -600,7 +663,7 @@ def config_endpoint():
     name = raw_name[:48] if raw_name else (f"{PROVIDERS[provider]['label']} · {model}" if model else PROVIDERS[provider]['label'])
 
     new_key = str(x.get('api_key') or '').strip()
-    api_key = new_key if new_key else (existing['api_key'] if existing else '')
+    api_key = _profile_key(x, existing, provider, base_url)
 
     if existing:
         conn_changed = (
@@ -667,8 +730,7 @@ def models_endpoint():
         return f.jsonify(error=str(exc)), 400
 
     temp_profile = dict(saved) if saved else {'auth_mode': 'api_key', 'api_key': ''}
-    if isinstance(x.get('api_key'), str) and x['api_key'].strip():
-        temp_profile['api_key'] = x['api_key'].strip()
+    temp_profile['api_key'] = _profile_key(x, saved, provider, base_url)
     if isinstance(x.get('auth_mode'), str) and x['auth_mode'].strip():
         temp_profile['auth_mode'] = x['auth_mode'].strip()
 
@@ -681,7 +743,7 @@ def models_endpoint():
 
     url = base_url + '/models'
     try:
-        resp = requests.get(url, headers=headers, timeout=20, allow_redirects=False)
+        resp = _request(url, headers=headers, timeout=20)
     except requests.RequestException as exc:
         return f.jsonify(error=f'连接模型接口失败：{exc.__class__.__name__}'), 502
 
@@ -749,7 +811,7 @@ def test_profile_connection(profile):
 
     t0 = time.monotonic()
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=TEST_TIMEOUT, allow_redirects=False)
+        resp = _request(url, headers=headers, json=payload, timeout=TEST_TIMEOUT)
     except requests.Timeout:
         return False, int((time.monotonic() - t0) * 1000), f'连接超时（>{TEST_TIMEOUT}s）'
     except requests.RequestException as exc:
@@ -920,13 +982,17 @@ def test_endpoint():
     provider = str(x.get('provider') or (saved['provider'] if saved else 'openai')).strip()
     if provider not in PROVIDERS:
         return f.jsonify(error='未知的模型供应商'), 400
+    try:
+        base_url = _validate_base_url(x.get('base_url') or (saved['base_url'] if saved else PROVIDERS[provider]['base_url']))
+    except ValueError as exc:
+        return f.jsonify(error=str(exc)), 400
     temp = {
         'provider': provider,
-        'base_url': x.get('base_url') or (saved['base_url'] if saved else PROVIDERS[provider]['base_url']),
+        'base_url': base_url,
         'model': x.get('model') if 'model' in x else (saved['model'] if saved else ''),
         'protocol': x.get('protocol') or (saved['protocol'] if saved else PROVIDERS[provider]['default_protocol']),
         'auth_mode': x.get('auth_mode') or (saved['auth_mode'] if saved else 'api_key'),
-        'api_key': str(x.get('api_key') or '').strip() or (saved['api_key'] if saved else ''),
+        'api_key': _profile_key(x, saved, provider, base_url),
     }
     ok, ms, err_msg = test_profile_connection(temp)
     ts = int(time.time())
@@ -1671,7 +1737,7 @@ def generate_endpoint():
 
     t0 = time.monotonic()
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT, allow_redirects=False)
+        resp = _request(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
     except requests.Timeout:
         return f.jsonify(error='模型响应超时，请重试或降低推理等级'), 504
     except requests.RequestException as exc:

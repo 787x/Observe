@@ -5,7 +5,18 @@ import json
 records = json.loads(cfg_env.env.get('OBSERVE_DDNS_RECORDS','{}'))
 
 
+def validate_domain(domain):
+    if not isinstance(domain, str) or len(domain) > 253 or not all(
+        re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', part)
+        for part in domain.split('.')
+    ):
+        raise ValueError('无效域名')
+
+
 def probe_web(domain, proto, port, ip6):
+    validate_domain(domain)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('无效端口')
     res = dict(proto=proto, port=port, cert_ok=None, cert_days=None, cert_exp=None, cert_err='', http_code=None, web_ms=None, web_err='')
     target = ip6 or domain
     host_hdr = domain if (proto == 'https' and port == 443) or (proto == 'http' and port == 80) else f'{domain}:{port}'
@@ -72,6 +83,7 @@ def lookup(entry):
     domain = sub
     row = dict(domain=domain, label=label, values=[], error='')
     try:
+        validate_domain(domain)
         res = subprocess.run(
             ['/usr/bin/dig', '+tries=1', '+timeout=2', '+noall', '+comments', '+answer', 'AAAA', domain + '.'],
             capture_output=True,
@@ -91,7 +103,10 @@ def lookup(entry):
             row['error'] = '缺少 AAAA'
     except Exception:
         row['error'] = '查询失败'
-    web = probe_web(domain, proto, port, row['values'][0] if row['values'] else None)
+    try:
+        web = probe_web(domain, proto, port, row['values'][0] if row['values'] else None)
+    except ValueError:
+        return dict(row, proto=proto, port=port, error='无效域名或端口')
     row.update(web)
     return row
 

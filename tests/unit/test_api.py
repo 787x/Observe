@@ -13,12 +13,28 @@ if __name__ == '__main__':
   import server,endpoints
   endpoints.data=lambda:dict(data={},links={})
   server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private'
   h={'Origin':'http://127.0.0.1:13020'}
   def post(path='catalog',expect=200,**args):
    r=c.post('/api/'+path,json=args,headers=h)
    assert r.status_code==expect,(path,r.status_code,expect)
    return r.json
   h['X-Session']=post('login',password='sample')['token']
+  assert c.post('/api/action',headers=h,json=[]).status_code==400
+  post('action',400,op='issue',id='--1')
+  for order in ('--1',2**70):
+   post('services',400,op='save',kind='systemd',target='worker',name='demo',sort_order=order)
+  post('services',400,op='save',kind='systemd',target='-bad',name='demo')
+  import services
+  batches=[]
+  def inspect(payload):
+   batches.append(len(payload['items']))
+   return dict(ok=True,items=[])
+  services.call_helper=inspect
+  with server.app.app_context():
+   server.db().executemany('insert into managed_services(id,name,kind,target) values(?,?,?,?)',
+      [(str(i),'demo','systemd',f'worker{i}.service') for i in range(61)])
+  assert len(c.get('/api/services',headers=h).json['items'])==61 and batches==[60,1]
   post('action',op='client',id=1,name='demo')
   k=post('action',op='issue',id=1)['secret']
   x=dict(op='save',p=1,slug='health',source='summary',fields=['total'],clients=[1],rpm=1,active=True)
@@ -49,6 +65,7 @@ if __name__ == '__main__':
    if method=='oauth':
     resp=c.post('/api/oauth/token',data={'grant_type':'client_credentials'},headers={'Authorization':'Basic '+base64.b64encode(('1:'+key).encode()).decode()})
     token=resp.json['access_token']
+    assert c.post('/api/oauth/token',data={'grant_type':'client_credentials'},headers={'Authorization':'Basic '+base64.b64encode(('1:'+key).encode()).decode()}).status_code==429
    elif method=='key':token=key
    else:token=post('access',op=method,id=1,route=route['id'])['secret'].split('/')[-1]
    def headers(url):
@@ -62,6 +79,11 @@ if __name__ == '__main__':
    assert c.get(other,headers=headers(other)).status_code==403
    hdr=headers(path)
    resp=c.get(path,headers=hdr)
+   if method=='device':
+    assert resp.status_code==403
+    post('action',op='revoke',id=1)
+    assert c.get(path,headers=headers(path)).status_code==401
+    continue
    assert resp.json['items']==[dict(node='a',missing=True)]
    if method=='hmac':assert c.get(path,headers=hdr).status_code==401
    assert c.get(path,headers=headers(path)).status_code==429
@@ -75,3 +97,11 @@ if __name__ == '__main__':
    print(method,'PASS')
   post(op='save',p=1,slug='anon',source='summary',fields=['total'],clients=[],rpm=1,active=True,options=dict(anonymous=True,ids=['a']))
   assert c.get('/api/v1/1/anon').json['items']==[dict(total=1)]
+  assert c.get('/api/v1/1/anon').status_code==429
+  assert c.get('/api/v1/1/anon',headers={'X-Forwarded-For':'192.0.2.1'}).status_code==200
+  with server.app.app_context():
+   server.sql('insert into calls values(0,1,0,0,401,0)')
+  for p in range(10,20):
+   assert c.get(f'/api/v1/status?project={p}').status_code==401
+  with server.app.app_context():
+   assert not server.sql('select 1 from calls where t=0 or status=401').fetchone()

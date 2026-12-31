@@ -1,14 +1,19 @@
 import observe_config as cfg_env
 """Application credentials and read grants. Persist only token digests."""
+import security
 import flask as f, secrets,time,hmac,json,re
 def init(ns):
  globals().update({k:ns[k] for k in ['app','sql','rows','db','digest','log']})
  with app.app_context():
   db().executescript("""
+  create table if not exists api_budget(bucket text,t integer);
+  create index if not exists api_budget_window on api_budget(bucket,t);
+  create index if not exists api_budget_expiry on api_budget(t);
   create table if not exists permissions(c integer primary key,config text);
   create table if not exists tokens(k text primary key,c integer,parent text,kind text,route integer,version integer,expires integer);
   create table if not exists nonces(k text primary key,t integer);
   create table if not exists signing(c integer primary key,parent text,key text);
+  create index if not exists token_owner on tokens(c,kind);
   create index if not exists token_expiry on tokens(expires);
   """)
  app.add_url_rule('/api/oauth/token','oauth',oauth,methods=['POST'])
@@ -19,7 +24,10 @@ def settings(i):
 def mint(c,kind,ttl,route=0,version=0):
  now=int(time.time());key=secrets.token_urlsafe(32)
  sql('delete from tokens where expires<=?',now)
- sql('insert into tokens values(?,?,?,?,?,?,?)',digest(key),c['id'],c['digest'],kind,route,version,now+ttl)
+ # Enforce the per-client ceiling in the insert, including concurrent OAuth grants.
+ if not sql('insert into tokens select ?,?,?,?,?,?,? where (select count(*) from tokens where c=? and kind=? and parent=?)<600',
+            digest(key),c['id'],c['digest'],kind,route,version,now+ttl,c['id'],kind,c['digest']).rowcount:
+  f.abort(429)
  return key
 def manage():
  x=f.request.json;op=x.get('op')
@@ -53,13 +61,31 @@ def manage():
   else:f.abort(400)
  log('应用授权 '+op+' #'+str(i));db().commit()
  return out
+def consume(bucket,rpm):
+ now=int(time.time())
+ db().execute('begin immediate')
+ try:
+  sql('delete from api_budget where t<=?',now-60)
+  if sql('select count(*) from api_budget where bucket=?',bucket).fetchone()[0]>=rpm:
+   f.abort(429)
+  sql('insert into api_budget values(?,?)',bucket,now)
+  db().commit()
+ except Exception:
+  db().rollback()
+  raise
+
+def client_budget(c):
+ consume(f"{f.request.endpoint}:{c['id']}:{f.g.kind}",settings(c['id'])['rpm'])
+
 def oauth():
+ consume('oauth-source:'+security.source_ip(),60)
  a=f.request.authorization
  if f.request.form.get('grant_type')!='client_credentials':return dict(error='unsupported_grant_type'),400
  if f.request.form.get('scope','read')!='read':return dict(error='invalid_scope'),400
  if a and a.type=='basic' and a.username and a.password:
   c=sql('select * from clients where id=? and digest=?',a.username,digest(a.password)).fetchone()
   if c and settings(c['id'])['method']=='oauth':
+   consume('oauth:'+str(c['id']),settings(c['id'])['rpm'])
    return dict(access_token=mint(c,'oauth',3600),token_type='Bearer',expires_in=3600,scope='read')
  return dict(error='invalid_client'),401,{'WWW-Authenticate':'Basic realm="Observe"'}
 def identify(route=0,version=0):

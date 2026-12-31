@@ -62,6 +62,8 @@ location / {
     proxy_pass http://127.0.0.1:13020;
     proxy_set_header Host $http_host;
     proxy_set_header X-Observe-Gateway external;
+    proxy_set_header X-Observe-Source "";
+    proxy_set_header X-Observe-Proof "";
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
 }

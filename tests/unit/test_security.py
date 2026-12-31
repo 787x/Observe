@@ -85,6 +85,7 @@ if __name__ == '__main__':
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
   import server,security,pyotp
   server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private'
   private={'Origin':'http://127.0.0.1:13020'}
   public={'Origin':'https://public.example.org','X-Observe-Gateway':'external'}
   mail=[]
@@ -104,6 +105,22 @@ if __name__ == '__main__':
    if 'challenge' in r:post(h,'security',**d,challenge=r['challenge'],code=mail[-1])
    elif r.get('totp'):post(h,'security',**d,method='totp',code=code)
 
+  from concurrent.futures import ThreadPoolExecutor
+  from threading import Barrier
+  import passkey
+  with server.app.test_request_context(headers={'X-Observe-Gateway':'unknown'}):
+   assert security.zone()=='public'
+  with server.app.test_request_context(base_url='http://127.0.0.1:13020',environ_base={'REMOTE_ADDR':'127.0.0.1'}):
+   assert security.zone()=='private'
+  with server.app.app_context():
+   challenge=passkey._save_challenge('login','public','public.example.org',b'challenge')
+  barrier=Barrier(4)
+  def consume_once(_):
+   with server.app.app_context():
+    barrier.wait(timeout=10)
+    return passkey._consume_challenge('login','public','public.example.org',challenge)
+  with ThreadPoolExecutor(4) as pool:
+   assert list(pool.map(consume_once,range(4))).count(b'challenge')==1
   # 1. Existing regression checks
   login(private);login(public)
   assert c.get('/api/monitor/settings',headers={**public,'X-Session':private['X-Session']}).status_code==401
@@ -151,6 +168,7 @@ if __name__ == '__main__':
   cred=reg_fn(beg['webauthn'],'https://public.example.org')
   reg_res=post(public,'security',op='passkey_register_complete',challenge=beg['challenge'],credential=cred,name='Test Key')
   pk_id=reg_res['passkey']['id']
+  post(public,'security',400,op='policy',zone='private',policy=dict(methods=['passkey'],days=0,hours=4,step=True))
   # Deleting unknown passkey returns 404
   post(public,'security',404,op='passkey_delete',id='nonexistent-key')
 
@@ -250,8 +268,10 @@ if __name__ == '__main__':
   print('PASS passkey register, multi-method choice, passwordless login, replay/rollback, step-up, anti-lockout')
 
   # 3. Retry countdown
-  with server.app.app_context():
-   for _ in range(10):server.log('登录失败')
+  for _ in range(10):
+   c.post('/api/login',headers=private,json=dict(password='wrong'))
   r=c.post('/api/login',headers=private,json=dict(password='sample'))
   assert r.status_code==429 and 0<int(r.headers['Retry-After'])<=181
+  assert c.post('/api/login',headers={**private,'X-Forwarded-For':'192.0.2.2'},json=dict(password='sample')).status_code==200
+  assert c.post('/api/login',headers=public,json=dict(password='wrong')).status_code==400
   print('PASS retry countdown')

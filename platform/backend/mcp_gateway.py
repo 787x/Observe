@@ -32,6 +32,7 @@ def init(ns):
   db().executescript("""
   create table if not exists instances(id integer primary key autoincrement,p integer,slug text unique,enabled integer,rpm integer,methods text,grants text,version integer);
   create table if not exists tool_calls(t integer,p integer,instance integer,c integer,tool text,status integer,ms integer);
+  create index if not exists tool_expiry on tool_calls(t);
   create index if not exists tool_limits on tool_calls(instance,c,t);
   """)
  app.add_url_rule('/api/mcp-admin','mcp_admin',admin,methods=['GET','POST'])
@@ -138,6 +139,7 @@ def gateway(slug=None):
  if method=='ping':return reply({})
  if method=='tools/list':return reply(dict(tools=[dict(name=k,**TOOLS[t]) for k,(r,t) in available.items()]))
  if method!='tools/call':return fail(-32601,'Method not found')
+ sql('delete from tool_calls where t<?',int(time.time())-604800)
  key=params.get('name');a=params.get('arguments',{})
  if not isinstance(key,str) or key not in available:
   sql('insert into tool_calls values(?,?,?,?,?,?,0)',int(time.time()),c['p'],0,c['id'],'denied',403)
@@ -150,7 +152,7 @@ def gateway(slug=None):
   sql('insert into tool_calls values(?,?,?,?,?,?,0)',ts,c['p'],r['id'],c['id'],t,429);db().commit()
   return fail(-32029,'Rate limited'),429,{'Retry-After':'60'}
  logid=sql('insert into tool_calls values(?,?,?,?,?,?,0)',ts,c['p'],r['id'],c['id'],t,503).lastrowid
- sql('delete from tool_calls where t<?',ts-604800);db().commit()
+ db().commit()
  status=503
  try:
   if not Draft7Validator(TOOLS[t]['inputSchema']).is_valid(a):status=400;return fail(-32602,'Invalid tool arguments')

@@ -17,6 +17,8 @@ server {
  limit_req_status 429;
  proxy_set_header X-Observe-Gateway external;
  proxy_set_header Host @HOST@;
+ proxy_set_header X-Observe-Source "";
+ proxy_set_header X-Observe-Proof "";
  proxy_set_header X-Forwarded-For $remote_addr;
  proxy_set_header X-Forwarded-Proto https;
  proxy_set_header Authorization $http_authorization;

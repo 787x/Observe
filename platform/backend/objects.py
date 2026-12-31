@@ -107,13 +107,14 @@ def files(p,key=None):
  i=c['id']
  b=q('select config from buckets where c=? and p=?',i,p).fetchone()
  if not b or not json.loads(b[0])['enabled']:f.abort(403)
+ if f.request.method!='POST' and f.g.kind=='device':f.abort(403)
+ if f.request.method=='POST' and f.g.kind=='oauth':f.abort(403)
+ access.client_budget(c)
  if f.request.method!='POST':
-  if f.g.kind=='device':f.abort(403)
   if key:return download(key,i)
   page=f.request.args.get('page',1,type=int)
   if not 1<=page<=100000:f.abort(400)
   return dict(items=listing(p,i,page),page=page)
- if f.g.kind=='oauth':f.abort(403)
  if f.request.mimetype!='application/octet-stream':f.abort(415)
  data=f.request.get_data()
  if not data or len(data)>MAX:f.abort(413)

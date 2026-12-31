@@ -171,14 +171,15 @@ def pulse():
  if not site:f.abort(401)
  now=int(time.time());x=r.json
  if not isinstance(x,dict) or x.get('host')!=site or type(x.get('ts'))!=int or abs(x['ts']-now)>120:f.abort(400)
- ip=r.headers.get('X-Forwarded-For') if security.zone()=='public' else r.remote_addr
+ ip=security.source_ip()
  if not ip:f.abort(400)
  changed=q('insert into pulse values(?,?,?,?) on conflict(site) do update set received=excluded.received,ts=excluded.ts,ip=excluded.ip where excluded.ts>pulse.ts',site,now,x['ts'],ip).rowcount
  if changed and Path('forward-pulse').is_file() and not f.current_app.testing:
   import requests
   token=json.loads(security.credentials('hb-local'))[site]
   try:
-   result=requests.post(f'http://127.0.0.1:{cfg_env.HEARTBEAT}/hb',headers={'Authorization':'Bearer '+token,'X-Observe-Source':ip},json=dict(host=site,ts=x['ts']),timeout=4,allow_redirects=False)
+   proof=hmac.digest(security.credentials('observe').encode(),f"hb:{site}:{x['ts']}:{ip}".encode(),'sha256').hex()
+   result=requests.post(f'http://127.0.0.1:{cfg_env.HEARTBEAT}/hb',headers={'Authorization':'Bearer '+token,'X-Observe-Source':ip,'X-Observe-Proof':proof},json=dict(host=site,ts=x['ts']),timeout=4,allow_redirects=False)
    if result.status_code!=200:f.abort(503)
   except requests.RequestException:f.abort(503)
  return dict(ok=True)
