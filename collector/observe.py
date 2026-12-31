@@ -71,12 +71,12 @@ fleet.init(db,hosts,names)
 devices=fleet.devices
 def read(k,test=False):
  item=devices[k]
- cmd=fleet.cmd(item,test) if item['host'] else ['sh',str(root/'probe.sh')]
  start=time.monotonic()
  d={'ok':False,'t':int(time.time())}
  try:
+  cmd=fleet.cmd(item,test) if item['host'] else ['sh',str(root/'probe.sh')]
   out=sp.check_output(cmd,timeout=24,text=True)
-  assert out.strip().endswith('done')
+  require_valid(out.strip().endswith('done'))
   d['ms']=round(1000*(time.monotonic()-start))
   d.update(wifi=[],smart=[],pool=[],btrfs=[],links={},disk={},proc=[],raid=[],container=[],temps=[])
   for line in out.splitlines():
@@ -430,24 +430,37 @@ def api():
   mac_names={m:n for m,n in c.execute('select mac,name from mac_names')}
   cfg=config()
   return json.dumps(dict(data=data,devices=dict(devices),hb=hb,mac_names=mac_names,events=list(c.execute('select t,msg from events order by t desc limit 50')),mail=cfg['smtp']['enabled'],pending=c.execute('select count(*) from queue').fetchone()[0],links=links(c,now-86400,now+1),traffic=list(c.execute('select day,k,rx,tx,first from traffic order by day desc limit 1500')),limits=cfg['limits'])).encode()
+def require_valid(condition):
+ if not condition:raise ValueError('invalid value')
+
+def save_settings(cfg):
+ import tempfile
+ tmp=tempfile.NamedTemporaryFile('w',encoding='utf8',dir='.',delete=False)
+ try:
+  with tmp:json.dump(cfg,tmp,ensure_ascii=False,indent=2)
+  os.replace(tmp.name,'settings.json')
+ finally:
+  Path(tmp.name).unlink(missing_ok=True)
+
 def validate(payload):
  cfg=config();m=cfg['smtp']
  for key,lo,hi in [('hour',0,23),('days',2,90),('offline_checks',1,60),('high_checks',1,60)]:
-  val=int(payload[key]);assert lo<=val<=hi;cfg[key]=val
+  val=int(payload[key]);require_valid(lo<=val<=hi);cfg[key]=val
  for key in cfg['limits']:
   if key not in payload['limits']:continue
-  v=float(payload['limits'][key]);assert 0<v<=(100 if key in ('loss','ram','disk','busy') else 100000);cfg['limits'][key]=v
+  v=float(payload['limits'][key]);require_valid(0<v<=(100 if key in ('loss','ram','disk','busy') else 100000));cfg['limits'][key]=v
  cfg['daily']=payload['daily'] is True
  cfg['nas']['containers']=[x.strip() for x in payload['containers'].split(',') if x.strip()]
  a=payload['smtp']
  for key in ('username','sender','host','security'):
-  assert isinstance(a[key],str) and not any(ch in a[key] for ch in '\r\n');m[key]=a[key].strip()
- m['port']=int(a['port']);assert 0<m['port']<65536 and m['security'] in ('ssl','starttls')
+  require_valid(isinstance(a[key],str) and not any(ch in a[key] for ch in '\r\n'));m[key]=a[key].strip()
+ m['port']=int(a['port']);require_valid(0<m['port']<65536 and m['security'] in ('ssl','starttls'))
+ require_valid(isinstance(a['recipients'],str) and not any(ch in a['recipients'] for ch in '\r\n'))
  m['recipients']=[x.strip() for x in a['recipients'].split(',') if x.strip()]
  m['enabled']=a['enabled'] is True
  if a.get('password'):m['password']=a['password']
  if m['enabled'] or payload.get('test'):
-  assert m['host'] and m['recipients'] and all(re.fullmatch(r'[^@,\s]+@[^@,\s]+',x) for x in [m['sender'],*m['recipients']])
+  require_valid(m['host'] and m['recipients'] and all(re.fullmatch(r'[^@,\s]+@[^@,\s]+',x) for x in [m['sender'],*m['recipients']]))
  return cfg
 from nacl.public import PrivateKey,PublicKey,Box
 webkey=PrivateKey.generate()
@@ -475,12 +488,12 @@ class Handler(BaseHTTPRequestHandler):
   if self.path=='/mac-names':
    if not self.auth():return
    try:
-    n=int(self.headers['Content-Length']);assert 0<n<4096
+    n=int(self.headers['Content-Length']);require_valid(0<n<4096)
     body=json.loads(self.rfile.read(n))
     mac=str(body.get('mac','')).strip().lower().replace('-',':')
-    assert re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}',mac)
+    require_valid(re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}',mac))
     name=str(body.get('name','')).strip()
-    assert len(name)<=64 and not any(ch in name for ch in '\r\n')
+    require_valid(len(name)<=64 and not any(ch in name for ch in '\r\n'))
    except Exception:return self.reply(b'{"error":"invalid"}',code=400)
    with db() as c:
     if name:c.execute('insert or replace into mac_names values(?,?,?)',(mac,name,int(time.time())))
@@ -491,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
   if self.path!='/settings':return self.send_error(403)
   if not self.auth():return
   try:
-   n=int(self.headers['Content-Length']);assert 0<n<32768
+   n=int(self.headers['Content-Length']);require_valid(0<n<32768)
    envelope=json.loads(self.rfile.read(n))
    box=Box(webkey,PublicKey(base64.b64decode(envelope['public'])))
    body=json.loads(box.decrypt(base64.b64decode(envelope['payload'])))
@@ -503,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
    try:send(cfg,'监控中心 · 测试邮件','SMTP 连接成功')
    except Exception as e:return self.reply(json.dumps({'error':type(e).__name__}).encode(),code=400)
   else:
-   tmp=Path('settings.web');tmp.write_text(json.dumps(cfg,ensure_ascii=False,indent=2));os.replace(tmp,'settings.json')
+   save_settings(cfg)
   self.reply(b'{}')
  def do_GET(self):
   if not self.auth():return
@@ -541,14 +554,21 @@ class PublicHandler(BaseHTTPRequestHandler):
   info='{}'
   try:
    n=int(self.headers.get('Content-Length','0'))
-   if 0<n<=1024:info=json.dumps(json.loads(self.rfile.read(n)))
+   require_valid(0<=n<=1024)
+   if n:info=json.dumps(json.loads(self.rfile.read(n)))
   except Exception:return self.send_text(400,'bad payload\n')
   with db() as c:
    source=self.client_address[0]
    if source=='127.0.0.1' and self.headers.get('X-Observe-Source'):
     import ipaddress
-    try:source=str(ipaddress.ip_address(self.headers['X-Observe-Source']))
-    except ValueError:return self.send_text(400,'invalid source')
+    try:
+     source=str(ipaddress.ip_address(self.headers['X-Observe-Source']))
+     payload=json.loads(info)
+     ts=payload['ts']
+     require_valid(payload['host']==host and type(ts)==int and abs(time.time()-ts)<=121)
+     proof=hmac.digest(Path('password').read_bytes().strip(),f'hb:{host}:{ts}:{source}'.encode(),'sha256').hex()
+     require_valid(hmac.compare_digest(proof,self.headers.get('X-Observe-Proof','')))
+    except (ValueError,KeyError,TypeError):return self.send_text(400,'invalid source')
    c.execute('insert or replace into heartbeats values(?,?,?,?)',(host,int(time.time()),source,info))
    c.commit()
   self.send_text(200,'{"ok":true}\n','application/json')

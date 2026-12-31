@@ -30,7 +30,7 @@ async function send(op,route){
 <section><button class="primary" @click="send('save')">保存授权</button><button @click="send('clear')">撤销派生凭据</button></section>
 <template v-if="db.permissions[id]?.method===cfg.method">
 <p v-if="cfg.method==='oauth'">POST /api/oauth/token · Basic 使用应用编号和应用密钥，表单 grant_type=client_credentials。返回只读 Bearer，有效 1 小时。</p>
-<p v-if="cfg.method==='device'">请求头 X-Device-Token · 有效 90 天</p>
+<p v-if="cfg.method==='device'">请求头 X-Device-Token · 有效 90 天，仅可追加记录和上传文件</p>
 <p v-if="cfg.method==='hmac'">Authorization 使用 HMAC {{id}}:小写十六进制签名。方法、路径、原始查询串、X-Time 秒、X-Nonce 随机串、原始正文用换行连接后签名。时差限 120 秒，随机串 16–80 位。</p>
 <button v-if="['device','hmac'].includes(cfg.method)" @click="send(cfg.method)">签发并替换凭据</button>
 <button v-for="r in db.routes.filter(r=>r.p===p&&r.active&&JSON.parse(r.clients).includes(id))" @click="send('link',r.id)">生成 {{r.slug}} 临时链接 · 10 分钟</button>

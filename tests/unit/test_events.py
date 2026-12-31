@@ -12,6 +12,7 @@ if __name__ == '__main__':
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
   import server,events
   server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private'
   h={'Origin':'http://127.0.0.1:13020'}
   h['X-Session']=c.post('/api/login',json={'password':'sample'},headers=h).json['token']
   def admin(op,**kw):
@@ -59,6 +60,7 @@ if __name__ == '__main__':
   assert c.get('/api/events?p=1&filter=bad',headers=h).json['total']==0
   admin('rotate',id=i);assert send().status_code==401
   Path('pulse').write_text(json.dumps({hashlib.sha256(b'sample').hexdigest():'home'}))
+  assert c.post('/api/heartbeat',json=dict(host='home',ts=int(time.time())),headers={'Authorization':'Bearer sample','X-Forwarded-For':'invalid','X-Observe-Gateway':'external'}).status_code==400
   for host,status in [('home',200),('dorm',400)]:
    assert c.post('/api/heartbeat',json=dict(host=host,ts=int(time.time())),headers={'Authorization':'Bearer sample','X-Forwarded-For':'127.0.0.1','X-Observe-Gateway':'external'}).status_code==status
   print('PASS GitHub signature, source, ID, dedup, filter, pause, retry, separate mail, replay, rotation, pulse')

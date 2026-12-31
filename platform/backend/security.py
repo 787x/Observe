@@ -1,5 +1,6 @@
 import observe_config as cfg_env
 import passkey
+import ipaddress
 import flask as f, time, json, secrets, hmac, os, ssl, smtplib
 from pathlib import Path
 from email.message import EmailMessage
@@ -35,6 +36,7 @@ def install(ns):
  passkey.init(ns)
  with app.app_context():
   db().executescript("""
+  create index if not exists auth_event_time on logs(event,t);
   create table if not exists grants(client integer,project integer,primary key(client,project));
   create table if not exists trusted(id text primary key,zone text,ua text,expires int);
   create table if not exists codes(id text primary key,code text,expires int);
@@ -85,8 +87,34 @@ def available_methods(z, rp_id=None):
   out.append(m)
  return out
 
+def local_peer():
+ return f.request.remote_addr in ('127.0.0.1', '::1')
+
 def zone():
- return 'public' if f.request.headers.get('X-Observe-Gateway') == 'external' else 'private'
+ r = f.request
+ gateway = r.headers.get('X-Observe-Gateway')
+ if local_peer() and (gateway == 'private' or
+     (gateway is None and 'http://' + r.host == cfg_env.LOCAL and 'X-Forwarded-For' not in r.headers)):
+  return 'private'
+ return 'public'
+
+def source_ip():
+ r = f.request
+ ip = r.remote_addr
+ if local_peer() and r.headers.get('X-Observe-Gateway') in ('external', 'private'):
+  ip = r.headers.get('X-Forwarded-For', ip)
+ try:
+  return str(ipaddress.ip_address(ip))
+ except ValueError:
+  f.abort(400)
+
+def rp_for(z):
+ origin = cfg_env.PUBLIC if z == 'public' else cfg_env.PRIVATE
+ host = cfg_env.urlsplit(origin).hostname
+ return '' if passkey.is_ip_host(host) else host.lower()
+
+def failed_login():
+ return '登录失败 · ' + zone() + ' · ' + digest(source_ip())[:16]
 
 def throttle(event, seconds, limit):
  now = time.time()
@@ -99,7 +127,7 @@ def require_code(x, step=False):
  z = zone(); now = int(time.time()); rp_id = passkey.request_rp_id()
  avail = available_methods(z, rp_id)
  if not avail:
-  if z == 'private':
+  if z == 'private' and not policy(z)['methods']:
    return
   f.abort(403)
  method = str(x.get('method') or '')
@@ -124,7 +152,7 @@ def require_code(x, step=False):
    f.abort(f.jsonify(totp=True, method='totp', methods=avail))
   if get('totp') and otp(str(x.get('code', ''))):
    return
-  log('登录失败'); f.abort(400)
+  log(failed_login()); f.abort(400)
  if method == 'email':
   cid = digest(z + ('step' + f.g.sid if step else 'login') + str(x.get('challenge', '')))
   if x.get('code') and sql('delete from codes where id=? and code=? and expires>?', cid, digest(str(x.get('code', ''))), now).rowcount:
@@ -142,7 +170,7 @@ def require_code(x, step=False):
    sql('delete from codes where expires<=?', now)
    sql('insert into codes values(?,?,?)', cid, digest(code), now + 300)
    f.abort(f.jsonify(challenge=key, method='email', methods=avail))
-  log('登录失败'); f.abort(400)
+  log(failed_login()); f.abort(400)
  if method == 'passkey':
   sid = f.g.sid if step else ''
   kind = 'step' if step else '2fa'
@@ -152,13 +180,13 @@ def require_code(x, step=False):
    f.abort(f.jsonify(res))
   if passkey.complete_auth(kind, z, x.get('challenge'), x.get('credential'), sid):
    return
-  log('登录失败'); f.abort(400)
- log('登录失败'); f.abort(400)
+  log(failed_login()); f.abort(400)
+ log(failed_login()); f.abort(400)
 
 def verify(x):
- throttle('登录失败', 180, 10)
+ throttle(failed_login(), 180, 10)
  if not hmac.compare_digest(password().encode(), str(x.get('password', '')).encode()):
-  log('登录失败'); f.abort(400)
+  log(failed_login()); f.abort(400)
 
 def _issue_session(z, remember=False, existing_tid=None, suffix=''):
  p = policy(z); now = int(time.time())
@@ -186,19 +214,19 @@ def auth_methods():
  return dict(zone=z, passkey_login=can_pk)
 
 def passkey_login_begin():
- throttle('登录失败', 180, 10)
+ throttle(failed_login(), 180, 10)
  z = zone(); _, rp_id = passkey.require_origin_rp()
  if 'passkey' not in policy(z)['methods'] or not passkey.has_passkeys(rp_id):
   f.abort(400)
  return passkey.begin_auth('login', z)
 
 def passkey_login_complete():
- throttle('登录失败', 180, 10)
+ throttle(failed_login(), 180, 10)
  x = f.request.json; z = zone()
  if 'passkey' not in policy(z)['methods']:
   f.abort(400)
  if not passkey.complete_auth('login', z, x.get('challenge'), x.get('credential')):
-  log('登录失败'); f.abort(400)
+  log(failed_login()); f.abort(400)
  return _issue_session(z, remember=bool(x.get('remember')), suffix=' · passkey')
 
 def gate():
@@ -217,13 +245,16 @@ def sensitive():
  if r.path == '/api/action' and op in ('logout', 'layout'): return
  if r.path == '/api/home' and op in ('save_views', 'save_shortcuts'): return
  if r.path == '/api/prefs' and op in ('save', 'reset', 'export', 'import'): return
- if r.path in ('/api/ai/generate', '/api/ai/models', '/api/ai/test'): return
+ if r.path == '/api/ai/generate': return
  if policy(zone())['step'] or r.path == '/api/security' or op == 'enroll':
   if int(get('recent' + f.g.sid) or 0) < time.time() - 300:
    f.abort(428)
 
 def manage():
  x = f.request.json; op = x.get('op')
+ if op in ('end','forget') and not isinstance(x.get('id'),str):f.abort(400)
+ if op in ('share','unshare') and not all(str(x.get(k)).isascii() and str(x.get(k)).isdigit()
+     and len(str(x[k]))<=19 and 0<int(x[k])<2**63 for k in ('id','project')):f.abort(400)
  if op == 'verify':
   verify(x); require_code(x, True); put('recent' + f.g.sid, str(int(time.time()))); return dict(ok=True)
  if op == 'passkey_step_begin':
@@ -232,12 +263,12 @@ def manage():
    f.abort(400)
   return passkey.begin_auth('step', z, f.g.sid)
  if op == 'passkey_step_complete':
-  throttle('登录失败', 180, 10)
+  throttle(failed_login(), 180, 10)
   z = zone()
   if 'passkey' not in policy(z)['methods']:
    f.abort(400)
   if not passkey.complete_auth('step', z, x.get('challenge'), x.get('credential'), f.g.sid):
-   log('登录失败'); f.abort(400)
+   log(failed_login()); f.abort(400)
   put('recent' + f.g.sid, str(int(time.time()))); return dict(ok=True)
  if op == 'passkey_register_begin':
   return passkey.begin_register(zone(), f.g.sid)
@@ -246,19 +277,21 @@ def manage():
   log('注册通行密钥 · ' + item['name'])
   return dict(ok=True, passkey=item)
  if op == 'passkey_delete':
+  db().execute('begin immediate')
   cid = str(x.get('id') or '')
   row = sql('select rp_id from passkeys where id=?', cid).fetchone()
   if not row:
    f.abort(404)
   remaining = sql('select count(*) from passkeys where id<>? and rp_id=?', cid, row['rp_id']).fetchone()[0]
-  pub = policy('public')['methods']
-  if remaining == 0 and pub == ['passkey']:
+  if remaining == 0 and any(row['rp_id'] == rp_for(z) and policy(z)['methods'] == ['passkey']
+                            for z in ('public', 'private')):
    f.abort(409)
   passkey.delete_passkey(cid)
   log('删除通行密钥')
+  db().commit()
   return dict(ok=True)
  if op == 'policy':
-  z = x['zone']; p = x['policy']
+  z = x.get('zone'); p = x.get('policy')
   if z not in ('public', 'private') or not isinstance(p, dict):
    f.abort(400)
   if 'methods' in p:
@@ -281,12 +314,17 @@ def manage():
    f.abort(400)
   if 'totp' in methods and not get('totp'):
    f.abort(400)
-  if 'passkey' in methods and not passkey.has_passkeys():
+  db().execute('begin immediate')
+  if 'passkey' in methods and (not rp_for(z) or not passkey.has_passkeys(rp_for(z))):
+   f.abort(400)
+  if not all(str(p.get(k)).isascii() and str(p.get(k)).isdigit() and len(str(p[k])) <= 3
+             for k in ('hours','days')) or not isinstance(p.get('step'),bool):
    f.abort(400)
   if not 1 <= int(p['hours']) <= 720 or not 0 <= int(p['days']) <= 30:
    f.abort(400)
   put('policy' + z, json.dumps(dict(hours=int(p['hours']), days=int(p['days']), methods=methods, step=bool(p['step']))))
   sql('delete from trusted where zone=?', z); sql('delete from sessions where zone=?', z)
+  db().commit()
  elif op == 'end':
   sql('delete from sessions where id=?', x['id'])
  elif op == 'forget':

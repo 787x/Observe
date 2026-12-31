@@ -19,7 +19,8 @@ if __name__ == '__main__':
     output='120 4' if cmd[-1]=='system' else '1 2 3'
     return subprocess.Popen([sys.executable,'-c',f'print("{output}")'],**kwargs)
    e.subprocess=types.SimpleNamespace(**{**vars(subprocess),'Popen':inspect_process})
-  server.app.testing=True;c=server.app.test_client();h={'Origin':'http://127.0.0.1:13020'}
+  server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';h={'Origin':'http://127.0.0.1:13020'}
   h['X-Session']=c.post('/api/login',json={'password':'sample'},headers=h).json['token']
   def admin(op,path='flows',code=200,**x):
    r=c.post('/api/'+path,json=dict(p=1,op=op,**x),headers=h);assert r.status_code==code,(op,r.status_code);return r.json

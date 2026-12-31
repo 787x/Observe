@@ -1,14 +1,9 @@
 """Run on ECS as observe, from /var/lib/observe."""
-import getpass,json,os
-from pathlib import Path
-from observe import send, config
-path=Path('settings.json')
+import getpass
+from observe import send, config, save_settings
 cfg=config()
 m=cfg['smtp']
-def save():
- tmp=path.with_suffix('.new')
- tmp.write_text(json.dumps(cfg,ensure_ascii=False,indent=2))
- tmp.chmod(0o600);os.replace(tmp,path)
+def save():save_settings(cfg)
 choice=input('1 配置并发送测试邮件 / 2 关闭邮件 / 回车退出: ').strip()
 if choice not in ('1','2'):quit()
 if choice=='2':

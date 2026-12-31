@@ -1,4 +1,4 @@
-import sys
+import sys,re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import observe_config as cfg_env
@@ -25,7 +25,9 @@ def db():
  return f.g.db
 @app.teardown_appcontext
 def close(err):
- if 'db' in f.g:f.g.db.close()
+ if 'db' in f.g:
+  if f.g.db.in_transaction:f.g.db.rollback()
+  f.g.db.close()
 def sql(q,*args):return db().execute(q,args)
 with app.app_context():
  db().executescript("""
@@ -63,6 +65,7 @@ def check():
  security.gate()
  if r.method=='POST':
   if not r.is_json or r.headers.get('Origin') not in cfg_env.ORIGINS:f.abort(403)
+  if not isinstance(r.json,dict):f.abort(400)
  if r.endpoint=='query':return
  if not r.path.startswith('/api/') or r.path in ['/api/login','/api/v1/status','/api/auth/methods','/api/passkey/login/begin','/api/passkey/login/complete']:return
  f.g.sid=digest(r.headers.get('X-Session',''))
@@ -105,7 +108,12 @@ def status():
  return endpoints.query(f.request.args.get('project',type=int),None)
 @app.post('/api/action')
 def action():
- x=f.request.json;op=x['op'];name=str(x.get('name','')).strip();i=x.get('id')
+ x=f.request.json;op=x.get('op');name=str(x.get('name','')).strip();i=x.get('id')
+ if op in ('issue','client','revoke','remove','drop'):
+  if not re.fullmatch('[0-9]{1,19}',str(i)) or not 0<int(i)<2**63:f.abort(400)
+  i=int(i)
+ if op=='layout' and 'value' not in x:f.abort(400)
+ if op=='confirm' and not isinstance(x.get('code'),str):f.abort(400)
  if op in ['project','client'] and not 1<=len(name)<=48:f.abort(400)
  try:
   if op=='logout':sql('delete from sessions where id=?',f.g.sid)

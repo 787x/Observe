@@ -15,3 +15,18 @@
 - `OBSERVE_SSH_TARGETS`、`OBSERVE_DDNS_RECORDS` 和 `OBSERVE_LINKS` 使用 `.env.example` 中的 JSON 格式。远端探针读取所在主机的环境变量。NAS 上的受限命令需单独设置 `OBSERVE_NAS_STORE_ROOT`。远端 Agent 需配置 `OBSERVE_AGENT_ENDPOINT` 与独立令牌凭据。
 - 运行单元测试需安装 `collector/requirements.txt`、`platform/backend/requirements.txt` 和 `pytest`，执行 `python3 -m pytest tests/unit`。前端在 `platform/frontend` 执行 `npm ci && npm run build`。
 - `tests/smoke/` 下的冒烟脚本通过 `OBSERVE_SMOKE_PASSWORD` 等环境变量驱动。单机部署可直接运行 `smoke_local.py` 与 `smoke.py`；涉及公网、远端节点或 NAS 的脚本仅限在隔离测试环境运行，执行期间会写入并清理临时测试数据。
+
+## 升级前核对访问权限
+
+在安装使用的配置文件中设置以下选项，重新执行安装以生成服务环境文件。多个值用英文逗号分隔，无空格。
+
+| 配置项 | 示例 | 未配置时的行为 |
+|---|---|---|
+| `OBSERVE_MANAGED_CONTAINERS` | `web,worker` | Docker 容器仅提供状态。控制与日志读取要求精确容器名，不接受 ID 或通配符 |
+| `OBSERVE_LOCAL_AI_URLS` | `http://127.0.0.1:11434/v1` | 本机 AI 地址不可用。请核对每个配置的完整 Base URL，去掉末尾斜杠。外部模型服务须使用公网 HTTPS，直连且不跟随重定向 |
+| `OBSERVE_PRIVATE_SSH_TARGETS` | `nas.lan:22,10.0.0.8:2222,[fd00::1]:22` | 界面添加的非公网设备无法连接。静态 `OBSERVE_SSH_TARGETS` 已声明的主机默认允许端口 22。回环和链路本地地址不可放行 |
+
+- 已受保护的 systemd 服务及别名仅提供状态。修改 SSH 主机或端口后须重新测试并核对指纹。非静态设备重装后，可向管理接口 `POST /api/monitor/devices` 提交 `{"op":"reset_host_key","id":"设备编号","confirm":"nas.lan"}`，非默认端口使用 `[nas.lan]:2222`。重置将暂停采集，请通过独立渠道核对新指纹后再启用。
+- 公网反向代理须覆盖网关、Host 和来源 IP，清除 `X-Observe-Source`、`X-Observe-Proof`。平台和采集器应一起升级和回退，以保持内部心跳校验一致。本机直连请使用安装程序输出的 127.0.0.1 地址。
+- AI 更换供应商或 Base URL 须重新填写密钥。启用二次验证时，获取模型列表和连接测试也需要近期验证。上游需支持未压缩响应，大小上限为 2 MiB。
+- 设备令牌仅支持追加记录和上传文件。请在升级前为监控读取配置独立应用。业务表、文件和 OAuth 令牌签发分别按应用 RPM 限流。同一应用密钥下每类令牌最多同时保留 600 个。匿名查询按来源 IP 和路由限流，未认证的拒绝请求不写入调用表。

@@ -11,7 +11,8 @@ if __name__ == '__main__':
  with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
   import server,execution as ex
-  server.app.testing=True;c=server.app.test_client();h={'Origin':'http://127.0.0.1:13020'}
+  server.app.testing=True;c=server.app.test_client()
+  c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';h={'Origin':'http://127.0.0.1:13020'}
   assert c.get('/api/home').status_code==401
   h['X-Session']=c.post('/api/login',json={'password':'sample'},headers=h).json['token']
   # Initial aggregation (p=0 all projects, p=1 project 1)
