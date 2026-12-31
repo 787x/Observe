@@ -12,7 +12,6 @@ pw=smoke.password()
 h['X-Session']=post('login',password=pw)['token']
 name='check-'+uuid.uuid4().hex[:10]
 import time,re
-from playwright.sync_api import sync_playwright
 p=i=None
 def details():
  r=requests.get(base+'flows',params=dict(p=p),headers=h,timeout=12);r.raise_for_status();return r.json()

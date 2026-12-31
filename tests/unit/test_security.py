@@ -245,6 +245,20 @@ if __name__ == '__main__':
   assert post(web,password='sample')=={'ok':True}
   trusted_cookie=c.get_cookie('__Host-observe_trusted')
   assert trusted_cookie.value.startswith('sealed:v1:')
+  with server.app.test_request_context(headers=web):
+   trusted_id=server.sql('select trustid from sessions where id=?',server.digest(c.get_cookie('__Host-observe_sid').value)).fetchone()[0]
+  post(web,'action',400,op='logout',forget_device='false')
+  post(web,'action',op='logout')
+  assert c.get_cookie('__Host-observe_trusted') and not c.get_cookie('__Host-observe_sid')
+  assert post(web,password='sample')=={'ok':True}
+  post(web,'action',op='logout',forget_device=True)
+  assert not c.get_cookie('__Host-observe_trusted') and not c.get_cookie('__Host-observe_sid')
+  with server.app.app_context():
+   assert not server.sql('select 1 from trusted where id=?',trusted_id).fetchone()
+   assert not server.sql('select 1 from sessions where trustid=?',trusted_id).fetchone()
+   assert server.sql('select 1 from trusted where id=?',server.digest(pl_res['trusted'])).fetchone()
+  c.set_cookie('__Host-observe_trusted',trusted_cookie.value,secure=True)
+  assert 'ok' not in post(web,password='sample')
   c.set_cookie('__Host-observe_trusted',trusted_cookie.value[:-6]+'AAAAAA',secure=True)
   assert 'ok' not in post(web,password='sample')
   # Wrong origin inside clientDataJSON must fail

@@ -22,6 +22,12 @@ if __name__ == '__main__':
   h['X-Session']=post('login',password='sample')['token']
   assert c.post('/api/action',headers=h,json=[]).status_code==400
   post('action',400,op='issue',id='--1')
+  for invalid in ([],{},True,1.5,2**63,'9'*25):
+   post('access',400,op='save',id=invalid)
+   post('catalog',400,op='preview',id=invalid)
+   post('flows',400,op='run',p=1,id=invalid)
+   if not isinstance(invalid,str):post('ai/test',400,model=invalid)
+  post('ai/config',400,op='save',model='x'*129)
   for order in ('--1',2**70):
    post('services',400,op='save',kind='systemd',target='worker',name='demo',sort_order=order)
   post('services',400,op='save',kind='systemd',target='-bad',name='demo')
@@ -72,7 +78,7 @@ if __name__ == '__main__':
     with server.app.app_context():
      stored=server.sql('select key from signing where c=1').fetchone()[0]
      assert stored.startswith('sealed:v1:') and token not in stored
-   def headers(url):
+   def headers(url,method=method,token=token):
     if method=='device':return {'X-Device-Token':token}
     if method!='hmac':return {'Authorization':'Bearer '+token}
     ts=str(int(time.time()));nonce=secrets.token_hex(10)

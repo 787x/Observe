@@ -235,6 +235,26 @@ def _issue_session(z, remember=False, existing_tid=None, suffix=''):
   response.set_cookie(cookie_name('trusted'), record, max_age=86400*p['days'], **options)
  return response
 
+def logout(forget):
+ if type(forget) is not bool:f.abort(400)
+ z=zone()
+ with db():
+  db().execute('begin immediate')
+  if forget:
+   if not browser():f.abort(400)
+   tid=trusted_id({},z)
+   if tid:
+    sql('delete from trusted where id=? and zone=?',tid,z)
+    sql('delete from sessions where trustid=? and zone=?',tid,z)
+  sql('delete from sessions where id=?',f.g.sid)
+ if browser():
+  @f.after_this_request
+  def clear_session(response):
+   secure=z=='public' or f.request.headers.get('Origin','').startswith('https://')
+   for kind in (('sid','trusted') if forget else ('sid',)):
+    response.delete_cookie(cookie_name(kind),secure=secure,httponly=True,samesite='Strict')
+   return response
+
 def login():
  x = f.request.json; verify(x); z = zone(); p = policy(z); now = int(time.time())
  ua = f.request.user_agent.string[:180]; tid = trusted_id(x, z)
@@ -385,6 +405,7 @@ def info():
   rp_id=rp_id,
   policies={k: policy(k) for k in ['public', 'private']},
   current=f.g.sid,
+  device_trusted=browser() and bool(sql('select 1 from trusted where id=? and zone=? and expires>?',trusted_id({},z),z,time.time()).fetchone()),
   sessions=rows('select id,ua,zone,until from sessions where until>?', time.time()),
   trusted=rows('select * from trusted where expires>?', time.time()),
   grants=rows('select * from grants'),

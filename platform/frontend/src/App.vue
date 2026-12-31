@@ -322,10 +322,18 @@ async function login(){
  }finally{busy.value=false}
 }
 
+const logoutDialog=ref<HTMLDialogElement|null>(null)
+const forgetDevice=ref(false)
+function requestLogout(){
+ if(!a.value.security.device_trusted)return act('logout')
+ forgetDevice.value=false
+ logoutDialog.value?.showModal()
+}
+
 async function act(op:string,id?:number){
  try{
   if(['issue','remove','drop','revoke'].includes(op)&&!confirm('确认操作？签发新密钥会立即替换旧密钥。'))return
-  let x=await api('action',{op,id,name:op==='project'?name.value:client.value,status:allow.value,value:op==='layout'?layout.value:undefined,code:code.value})
+  let x=await api('action',{op,id,forget_device:op==='logout'?forgetDevice.value:undefined,name:op==='project'?name.value:client.value,status:allow.value,value:op==='layout'?layout.value:undefined,code:code.value})
   if(op==='logout'){location.reload();return}
   if(x.secret){
    secret.value=x.secret
@@ -454,7 +462,17 @@ onUnmounted(()=>{clearInterval(countdownTimer);if(reauthResolve)closeReauth(fals
 </form>
 
 <template v-else>
-<Teleport to="main header .tools"><button @click="act('logout')"><LogOut :size="14"/> 退出</button></Teleport>
+<dialog ref="logoutDialog">
+ <form @submit.prevent="act('logout')">
+  <h2>退出登录</h2>
+  <label><input type="checkbox" v-model="forgetDevice"> 同时取消信任此设备</label>
+  <p>取消信任后，此设备上使用该信任记录的会话将退出，下次登录需重新验证。</p>
+  <p v-if="err" role="alert">{{err}}</p>
+  <button type="button" @click="logoutDialog?.close()">取消</button>
+  <button type="submit" class="primary">确认退出</button>
+ </form>
+</dialog>
+<Teleport to="main header .tools"><button @click="requestLogout"><LogOut :size="14"/> 退出</button></Teleport>
 <Teleport to="main"><div class="platform" v-if="tab>=0">
 <p v-if="err" class="red">{{err}}</p>
 <section v-if="tab===0"><button @click="edit=!edit"><Settings2 :size="14"/> 自定义布局</button><button class="primary" v-if="edit" @click="act('layout')">保存</button></section>

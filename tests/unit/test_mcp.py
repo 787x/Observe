@@ -1,4 +1,4 @@
-import os,tempfile,sys,json,base64
+import os,tempfile,sys,base64
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'platform'/'backend'))
 import contextlib
@@ -10,7 +10,7 @@ def test_scenario():
 if __name__ == '__main__':
  with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
-  import server,endpoints,business,execution as ex,flows,runtime,mcp_gateway
+  import server,endpoints,business,execution as ex,runtime
   server.app.testing=True;c=server.app.test_client()
   c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';h={'Origin':'http://127.0.0.1:13020'}
   h['X-Session']=c.post('/api/login',json={'password':'sample'},headers=h).json['token']
@@ -117,7 +117,7 @@ if __name__ == '__main__':
   st=rpc('/mcp/auto',k_op,'tools/call',dict(name='status',arguments=dict(run=run1['id']))).json['result']['structuredContent']
   assert st['id']==run1['id']
   # A handled tool error must release business.db before the enclosing context exits.
-  import business,sqlite3
+  import sqlite3
   with server.app.app_context():
    bad=rpc('/mcp/auto',k_op,'tools/call',dict(name='insert',arguments=dict(table='sensors',record={})))
    assert bad.json['result']['isError']

@@ -10,7 +10,7 @@ def test_scenario():
 if __name__ == '__main__':
  with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
   os.environ['CREDENTIALS_DIRECTORY']=tmp;Path('observe').write_text('sample')
-  import server,execution as ex
+  import server
   server.app.testing=True;c=server.app.test_client()
   c.environ_base['HTTP_X_OBSERVE_GATEWAY']='private';h={'Origin':'http://127.0.0.1:13020'}
   assert c.get('/api/home').status_code==401

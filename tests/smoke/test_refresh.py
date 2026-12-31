@@ -1,6 +1,5 @@
 import smoke_config as smoke
 from playwright.sync_api import sync_playwright
-import subprocess
 pw=smoke.password()
 with sync_playwright() as p:
  b=p.chromium.launch(channel='msedge')
