@@ -55,6 +55,7 @@ import security
 security.install(app, db, sql, log, get, put, password, otp, rows, digest)
 @app.after_request
 def headers(r):
+ if r.status_code==429:r.headers.setdefault('Retry-After','60')
  r.headers.update({'Cache-Control':'no-store','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; connect-src 'self'; worker-src 'self'; script-src 'self'; script-src-attr 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
  if f.request.path=='/shortcut-probe.js':
   schemes='https:' if security.zone()=='public' else 'https: http:'
@@ -140,7 +141,7 @@ def status():
 @repository.rollback_on_error(db)
 def action():
  x=f.request.json;op=x.get('op');name=str(x.get('name','')).strip();i=x.get('id')
- if op in ('issue','client','revoke','remove','drop'):
+ if op in ('issue','client','revoke','remove','remove_preview','drop'):
   if not valid_id(i):f.abort(400)
   i=int(i)
  if op=='layout' and 'value' not in x:f.abort(400)
@@ -159,6 +160,9 @@ def action():
    if not sql('update clients set digest=? where id=?',digest(token),i).rowcount:f.abort(404)
    log('签发应用密钥 #'+str(int(i)));return dict(secret=token)
   elif op=='revoke':sql('update clients set digest=null where id=?',i)
+  elif op=='remove_preview':
+   if not sql('select 1 from clients where id=? and digest is null',i).fetchone():f.abort(409)
+   return dict(files=business.q('select count(*) from objects where c=?',i).fetchone()[0])
   elif op=='remove':
    db().execute('begin immediate')
    sql('delete from grants where client=? and exists(select 1 from clients where id=? and digest is null)',i,i)

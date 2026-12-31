@@ -267,7 +267,7 @@ async function fetchLogs(){
   logText.value=res.logs||res.error||'（暂无日志输出）'
  }catch(e){
   if(seq!==logRequest)return
-  logText.value='读取日志失败：'+(e.message||'')
+  logText.value='读取日志失败：'+(e.message||'')+(logTarget.value?.protected?'。请检查 '+(logTarget.value.kind==='docker'?'OBSERVE_LOG_CONTAINERS':'OBSERVE_LOG_UNITS')+' 日志授权。':'')
  }finally{
   if(seq===logRequest)logLoading.value=false
  }
@@ -313,7 +313,7 @@ onMounted(load)
      <b>{{d.name}}</b>
      <span class="tag">{{d.kind}}</span>
      <span :class="['pill',d.active?'st-ok':'st-off']">{{d.active?'运行中':'未运行'}}</span>
-     <span v-if="d.protected" class="tag warn">核心受保护</span>
+     <span v-if="d.protected" class="tag warn">控制受限</span>
     </div>
     <small class="mono">{{d.target}}{{fmtPorts(d.ports)?' · '+fmtPorts(d.ports):''}}</small>
     <small class="muted" v-if="d.note">{{d.note}}</small>
@@ -383,7 +383,7 @@ onMounted(load)
  </div>
 
  <details v-if="coreItems.length" class="core-sec" open>
-  <summary><Shield :size="14"/> 核心基础服务（只读保护，防自锁 · {{coreItems.length}}）</summary>
+  <summary><Shield :size="14"/> 只读服务和容器（共 {{coreItems.length}}）</summary>
   <div class="svc-grid">
    <article v-for="it in coreItems" :key="it.id" class="svc-card readonly">
     <div class="card-head">
@@ -405,7 +405,7 @@ onMounted(load)
     <div class="metrics">
      <span>内存 {{fmtMem(it.memory)}}</span>
      <span v-if="it.pid">PID {{it.pid}}</span>
-     <span>受保护 · 禁止停用</span>
+     <span>{{it.protected?(it.kind==='docker'?'容器未获控制授权':'系统保护或身份无法确认'):'已设只读，可在编辑中取消'}}</span>
     </div>
     <div class="ctrl-row">
      <button @click="openLogs(it)"><FileText :size="13"/> 查看日志</button>

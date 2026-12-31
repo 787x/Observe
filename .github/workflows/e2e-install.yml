@@ -49,6 +49,8 @@ jobs:
             /opt/observe/current/venv/bin/python tests/smoke/smoke_local.py
 
       - name: Run Playwright browser smoke test (all local routes + zero pageerror)
+        env:
+          OBSERVE_SMOKE_PROFILE_SWITCH: "1"
         run: |
           python3 -m venv /tmp/observe-smoke-venv
           /tmp/observe-smoke-venv/bin/pip install --quiet playwright

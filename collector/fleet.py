@@ -41,7 +41,7 @@ def resolve_target(host,port):
   addr=ipaddress.ip_address(row[4][0])
   addr=getattr(addr,'ipv4_mapped',None) or addr
   if (addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified
-      or addr.is_reserved or (not addr.is_global and not allowed)):
+      or addr.is_reserved or (not addr.is_global and not allowed and not cfg_env.lan_address(addr,"SSH"))):
    raise ValueError('目标地址未获授权')
  return addresses[0][4][0]
 

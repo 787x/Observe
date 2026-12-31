@@ -46,3 +46,45 @@ LINKS = json.loads(env.get("OBSERVE_LINKS", "{}"))
 for node, target in list(SSH.items()) + ([("nas", NAS)] if NAS else []):
     if node == "ecs" or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}", node) or not re.fullmatch(r"[\w][\w.-]*@[\w.:_-]+", target):
         raise ValueError("Invalid SSH target")
+
+# Read only a marker's link text, never open a path supplied by the platform
+# (the service helper runs as root). Missing or malformed markers fail closed.
+PROFILE_MARKER = Path('/run/observe-policy/current')
+
+
+def web_profile_enabled():
+    return env.get('OBSERVE_WEB_PROFILE') == '1'
+
+
+def security_profile():
+    if not web_profile_enabled():
+        return env.get('OBSERVE_SECURITY_PROFILE', 'strict')
+    try:
+        return 'personal' if os.readlink(PROFILE_MARKER) == 'personal' else 'strict'
+    except OSError:
+        return 'strict'
+
+
+# The deployment selects a preset. An explicit per-feature value always wins.
+def personal(feature):
+    return env.get('OBSERVE_' + feature, '1' if security_profile() == 'personal' else '0') == '1'
+
+
+def limit(key, default, maximum):
+    value = int(env.get('OBSERVE_' + key, default))
+    if not 1 <= value <= maximum:
+        raise ValueError(key)
+    return value
+
+
+def lan_address(address, feature):
+    import ipaddress
+    if address.is_loopback or address.is_link_local or address.is_multicast or address.is_reserved or address.is_unspecified:
+        return False
+    lan = ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7')
+    if not any(address in ipaddress.ip_network(net) for net in lan):
+        return False
+    nets = env.get('OBSERVE_' + feature + '_NETWORKS')
+    if nets:
+        return any(address in ipaddress.ip_network(net) for net in nets.split(',') if net)
+    return personal(feature + '_LAN')

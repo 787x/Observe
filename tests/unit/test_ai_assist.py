@@ -112,6 +112,13 @@ if __name__ == '__main__':
                     r = c.post('/api/ai/' + endpoint, json=payload, headers=h)
                     assert r.status_code == 400
             upstream.assert_not_called()
+        with patch.dict(os.environ, OBSERVE_SECURITY_PROFILE='personal'):
+            payload = dict(id=ds_id, base_url='https://other.example.org/v1')
+            with patch.object(ai_assist, '_request', return_value=FakeResp(200, {'data': []})) as upstream:
+                assert c.post('/api/ai/models', json=payload, headers=h).status_code == 400
+                payload['reuse_for']=['deepseek','https://api.deepseek.com/v1','deepseek',payload['base_url']]
+                c.post('/api/ai/models', json=payload, headers=h)
+                assert upstream.call_args.kwargs['headers']['Authorization'].endswith('9999')
         # Update DeepSeek without api_key -> preserves existing key
         r_ds2 = c.post('/api/ai/config', json=dict(
             op='save', id=ds_id, name='DeepSeek 主力', provider='deepseek',

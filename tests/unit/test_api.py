@@ -91,6 +91,13 @@ if __name__ == '__main__':
    resp=c.get(path,headers=hdr)
    if method=='device':
     assert resp.status_code==403
+    post('access',400,op='device_read',id=1,read='false')
+    post('access',op='device_read',id=1,read=True)
+    assert c.get(path,headers=hdr).json['items']==[dict(node='a',missing=True)]
+    assert c.get(other,headers=hdr).status_code==403
+    assert c.get(path,headers=hdr).headers['Retry-After']=='60'
+    post('access',op='device_read',id=1,read=False)
+    assert c.get(path,headers=hdr).status_code==403
     post('action',op='revoke',id=1)
     assert c.get(path,headers=headers(path)).status_code==401
     continue

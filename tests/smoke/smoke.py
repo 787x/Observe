@@ -31,6 +31,21 @@ with sync_playwright() as p:
   q.goto(smoke.private()+'/'+route)
   q.wait_for_selector('.platform')
   q.wait_for_timeout(150)
+ if os.getenv('OBSERVE_SMOKE_PROFILE_SWITCH')=='1':
+  q.goto(smoke.private()+'/#security')
+  switch=q.get_by_role('switch',name='个人模式')
+  switch.wait_for()
+  assert switch.is_enabled() and switch.get_attribute('aria-checked')=='false'
+  q.once('dialog',lambda dialog:dialog.accept())
+  switch.click()
+  q.locator('#reauth input[type=password]').fill(pw)
+  q.locator('#reauth button[type=submit]').click()
+  q.wait_for_selector('[role=switch][aria-checked=true]')
+  q.reload()
+  q.wait_for_selector('[role=switch][aria-checked=true]')
+  q.once('dialog',lambda dialog:dialog.accept())
+  q.get_by_role('button',name='跟随部署配置').click()
+  q.wait_for_selector('[role=switch][aria-checked=false]')
  q.locator('nav a[href="#projects"]').click()
  q.wait_for_selector('.platform select')
  statuses=q.evaluate("""async name=>{

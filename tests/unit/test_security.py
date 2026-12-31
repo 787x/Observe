@@ -134,8 +134,29 @@ if __name__ == '__main__':
   assert not c.get('/api/auth/methods',headers=browser).json['active']
   login(private);login(public)
   assert c.get('/api/monitor/settings',headers={**public,'X-Session':private['X-Session']}).status_code==401
+  post(public,'security',428,op='profile',profile='personal',previous='inherit')
   post(public,'action',428,op='project',name='test')
   verify(public)
+  from unittest.mock import patch
+  config=security.cfg_env
+  post(public,'security',403,op='profile',profile='personal',previous='inherit')
+  if sys.platform=='linux':
+   with patch.dict(os.environ,OBSERVE_WEB_PROFILE='1',OBSERVE_SECURITY_PROFILE='strict'),patch.object(config,'PROFILE_MARKER',Path(tmp)/'current'):
+    post(public,'security',400,op='profile',profile='invalid',previous='inherit')
+    post(public,'security',op='profile',profile='personal',previous='inherit')
+    assert config.personal('DOCKER_AUTO') and config.personal('SSH_LAN') and config.personal('AI_LOCAL')
+    post(public,'security',409,op='profile',profile='strict',previous='inherit')
+    config.PROFILE_MARKER.unlink()
+    assert not config.personal('DOCKER_AUTO')
+    with server.app.app_context():
+     security.publish_profile(server.get('security_profile'))
+    assert config.personal('DOCKER_AUTO')
+    post(public,'security',op='profile',profile='strict',previous='personal')
+    assert not config.personal('SSH_LAN')
+    os.environ['OBSERVE_SECURITY_PROFILE']='personal'
+    assert not config.personal('AI_LOCAL')
+    post(public,'security',op='profile',profile='inherit',previous='strict')
+    assert config.personal('AI_LOCAL')
   post(public,'action',op='project',name='test')
   post(public,'action',op='client',id=1,status=True,name='a')
   key=post(public,'action',op='issue',id=1)['secret']

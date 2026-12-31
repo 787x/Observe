@@ -4,6 +4,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import urlparse
 import ipaddress
+import zlib
+import observe_config as policy
 import socket
 import urllib3
 import json
@@ -395,6 +397,7 @@ def _public_config(cfg):
         'configs': [_public_item(p) for p in cfg['configs']],
         'monitor': cfg['monitor'],
         'providers': PROVIDERS,
+        'allow_reuse': policy.personal('AI_REUSE'),
     }
 
 
@@ -436,16 +439,16 @@ def _validate_base_url(url):
         raise ValueError('Base URL 不能为空且长度不超过 256')
     parsed = urlparse(u)
     if parsed.scheme not in ('https', 'http'):
-        raise ValueError('Base URL 仅支持 https://（或本机 http://127.0.0.1 / localhost）')
+        raise ValueError('Base URL 仅支持 HTTPS 或已授权的本机、内网 HTTP')
     if (parsed.username is not None or not parsed.hostname or parsed.port == 0
             or any(c in u for c in '\\?#') or '%' in parsed.netloc
             or not u.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in u)):
         raise ValueError('Base URL 格式无效')
     local = parsed.hostname in ('localhost', '127.0.0.1', '::1')
     if local:
-        if u not in os.getenv('OBSERVE_LOCAL_AI_URLS', '').split(','):
+        if not policy.personal('AI_LOCAL') and u not in os.getenv('OBSERVE_LOCAL_AI_URLS', '').split(','):
             raise ValueError('本机模型地址未获管理员授权')
-    elif parsed.scheme != 'https' or parsed.hostname == 'metadata.google.internal':
+    elif parsed.hostname.rstrip('.') == 'metadata.google.internal' or (parsed.scheme == 'http' and not (policy.personal('AI_LAN') or os.getenv('OBSERVE_AI_NETWORKS'))):
         raise ValueError('请使用公网 HTTPS 地址')
     else:
         try:
@@ -453,7 +456,7 @@ def _validate_base_url(url):
         except ValueError:
             pass
         else:
-            if not _public_ip(addr):
+            if not (policy.lan_address(addr, 'AI') or (parsed.scheme == 'https' and _public_ip(addr))):
                 raise ValueError('不允许访问非公网地址')
     return u
 
@@ -472,27 +475,43 @@ def _request(url, *, headers, timeout, json=None):
     try:
         addresses = [ipaddress.ip_address(row[4][0]) for row in
                      socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
-        if not addresses or not all(a.is_loopback if local else _public_ip(a) for a in addresses):
+        public = parsed.scheme == 'https' and all(_public_ip(a) for a in addresses)
+        allowed = all(a.is_loopback for a in addresses) if local else (
+            public or all(policy.lan_address(a, 'AI') for a in addresses))
+        if not addresses or not allowed:
             raise requests.RequestException('禁止访问该地址')
         ip = str(addresses[0])
-        if parsed.scheme == 'https':
+        proxy = os.getenv('OBSERVE_AI_PROXY') if public and not local else None
+        if proxy:
+            # CONNECT to the vetted address. TLS and the HTTP Host retain the DNS name.
+            manager = urllib3.ProxyManager(proxy, server_hostname=host, assert_hostname=host,
+                                           cert_reqs='CERT_REQUIRED')
+            pool = manager.connection_from_host(ip, port, scheme='https')
+        elif parsed.scheme == 'https':
             pool = urllib3.HTTPSConnectionPool(ip, port, server_hostname=host,
                                                assert_hostname=host, cert_reqs='CERT_REQUIRED')
         else:
             pool = urllib3.HTTPConnectionPool(ip, port)
         req = requests.Request('GET' if json is None else 'POST', url, json=json,
-                               headers={**headers, 'Host': parsed.netloc, 'Accept-Encoding': 'identity'}).prepare()
+                               headers={**headers, 'Host': parsed.netloc, 'Accept-Encoding': 'gzip' if policy.personal('AI_GZIP') else 'identity'}).prepare()
         with pool:
             raw = pool.urlopen(req.method, req.path_url, body=req.body, headers=dict(req.headers),
                                redirect=False, retries=False, preload_content=False,
                                decode_content=False, timeout=timeout)
             try:
-                if 300 <= raw.status < 400 or raw.headers.get('Content-Encoding', 'identity') != 'identity':
+                encoding = raw.headers.get('Content-Encoding', 'identity').lower()
+                if 300 <= raw.status < 400 or (encoding != 'identity' and
+                        not (encoding == 'gzip' and policy.personal('AI_GZIP'))):
                     raise requests.RequestException('上游重定向或编码不受支持')
-                limit = 2 * 1024 * 1024
+                limit = policy.limit('AI_RESPONSE_MIB', 2, 16) * 1024 * 1024
                 data = raw.read(limit + 1)
                 if len(data) > limit:
                     raise requests.RequestException('上游响应过大')
+                if encoding == 'gzip':
+                    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    data = decoder.decompress(data, limit + 1)
+                    if len(data) > limit or not decoder.eof or decoder.unused_data:
+                        raise requests.RequestException('压缩响应无效或过大')
                 resp = requests.Response()
                 resp.status_code = raw.status
                 resp._content = data
@@ -502,7 +521,7 @@ def _request(url, *, headers, timeout, json=None):
                 raw.close()
     except urllib3.exceptions.TimeoutError as exc:
         raise requests.Timeout() from exc
-    except (urllib3.exceptions.HTTPError, OSError, ValueError, UnicodeError) as exc:
+    except (urllib3.exceptions.HTTPError, OSError, ValueError, UnicodeError, zlib.error) as exc:
         raise requests.RequestException() from exc
 
 
@@ -513,7 +532,10 @@ def _profile_key(x, saved, provider, base_url):
     if key.strip() or not saved:
         return key.strip()
     if (provider, base_url) != (saved['provider'], saved['base_url']):
-        f.abort(f.make_response(f.jsonify(error='更换供应商或地址时请重新提供 API Key'), 400))
+        if (not policy.personal('AI_REUSE') or
+                x.get('reuse_for') != [saved['provider'], saved['base_url'], provider, base_url]):
+            f.abort(f.make_response(f.jsonify(error='更换供应商或地址时请重新提供 API Key'), 400))
+        log('确认复用 AI 密钥 · ' + saved['provider'] + ' → ' + provider + ' ' + urlparse(base_url).netloc)
     return saved['api_key']
 
 

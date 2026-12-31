@@ -54,7 +54,7 @@ function deviceTag(d,forManage=false){
 function manage(){
 openPanel('设备管理','<div class="tools"><button class="primary" onclick="editDevice()">＋ 添加 SSH 设备</button><small>编辑分组可新建分组或移动设备</small></div>'+allDevices().sort((a,b)=>a.archived-b.archived||a.group.localeCompare(b.group)).map(x=>{
 let k=x.id,d=D[k],btn=(op,t)=>actionButton(k,op,t)
-return '<article>'+row('<b>'+E(x.name)+'</b>',x.archived?tag('已移除','muted'):deviceTag(d,true))+'<p class="txt">'+E(x.group)+' · '+E(d?.kind||'自动识别')+' · '+x.interval+' 秒 · '+E(schedSummary(x))+' · '+E(k==='ecs'?'本机':x.user+'@'+x.host+':'+x.port)+'</p><div class="tools foot">'+(x.archived?btn('restore','恢复')+(x.legacy?'':btn('purge','彻底删除')):btn('edit','编辑')+(!x.legacy?btn('install','接入脚本'):'')+btn('test','测试连接')+(x.enabled?btn('pause','暂停'):btn('resume','启用'))+(k==='ecs'?'':btn('archive','移除')))+'</div></article>'}).join(''))}
+return '<article>'+row('<b>'+E(x.name)+'</b>',x.archived?tag('已移除','muted'):deviceTag(d,true))+'<p class="txt">'+E(x.group)+' · '+E(d?.kind||'自动识别')+' · '+x.interval+' 秒 · '+E(schedSummary(x))+' · '+E(k==='ecs'?'本机':x.user+'@'+x.host+':'+x.port)+'</p><div class="tools foot">'+(x.archived?btn('restore','恢复')+(x.legacy?'':btn('purge','彻底删除')):btn('edit','编辑')+(!x.legacy?btn('install','接入脚本'):'')+btn('test','测试连接')+(!x.legacy&&k!=='ecs'?btn('reset_host_key','重置指纹'):'')+(x.enabled?btn('pause','暂停'):btn('resume','启用'))+(k==='ecs'?'':btn('archive','移除')))+'</div></article>'}).join(''))}
 const rules={busy:'CPU %',ram:'内存 %',disk:'卷占用 %',hot:'热区 °C',drive:'硬盘 °C',loss:'丢包 %',latency:'延迟 ms',quota:'发送 GB（ECS）',offline_checks:'离线次数',high_checks:'超限次数'}
 const suppressLabels={offline:'静默设备离线 / 采集失败告警',heartbeat:'静默公网心跳超时告警',ddns:'静默关联 DDNS / Web 不可达（保留证书到期提醒）',links:'静默该设备发起的链路告警',home_todo:'首页待办与全局状态不标红'}
 function renderWinRow(w,i){
@@ -170,7 +170,13 @@ async function operate(id,op){
 if(op==='edit')return editDevice(id)
 if(op==='archive'&&!confirm('移除后暂停监控，保留历史和密钥，可从列表恢复。继续？'))return
 if(op==='purge'&&!confirm('永久删除此设备的本地密钥、采样、流量和事件？目标机上的授权行需要另行移除。'))return
-let x=await mutation({id,op});if(!x)return
+let hostConfirmation
+if(op==='reset_host_key'){
+ const d=A.devices[id], alias=Number(d.port)===22?d.host:'['+d.host+']:'+d.port
+ if(prompt('将暂停采集并删除旧指纹。重新测试后请通过独立渠道核对新指纹。请输入 '+alias)!==alias)return
+ hostConfirmation=alias
+}
+let x=await mutation({id,op,confirm:hostConfirmation});if(!x)return
 if(op==='install'){
  openPanel('接入 · '+E(A.devices[id].name),'<p>在目标机以配置的 SSH 用户执行以下脚本。仅安装固定只读命令与公钥，不会上传私钥。首次连接后请核对主机指纹。</p><textarea readonly id="installCode"></textarea><div class="tools"><button onclick="copyCode()">复制脚本</button>'+actionButton(id,'test','测试连接')+'<button onclick="manage()">返回列表</button></div>')
  $('#installCode').value=x.script;return}

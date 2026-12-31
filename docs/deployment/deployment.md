@@ -86,6 +86,8 @@ sudo bash deploy/install.sh --rollback --check
 sudo bash deploy/install.sh --rollback
 ```
 
+升级前可执行 `sudo bash deploy/install.sh --upgrade --compat-check`（等同于 --check）。核对[个人模式与单项授权](configuration.md)后再升级。新快照额外记录主密钥指纹，恢复前核对文件格式及指纹。旧快照无指纹时只检查对应版本需要的密钥是否存在及格式。指纹无法替代密钥，也不能证明数据库内容与凭据匹配。
+
 升级默认读取 /etc/observe/observe.env。需要变更时可编辑该文件或显式传入 --config。其余环境文件、systemd 单元和站点由安装器生成。数据目录位于 /var/lib/observe 和 /var/lib/observe-v2。允许独立的 /var/lib/observe-* 实目录，不支持升级时原地改路径。
 
 新版本先在 /opt/observe/releases 下准备独立的 Python 环境和前端产物。切换期间服务短暂停止，完整复制数据目录和凭据到 /opt/observe/backups，版本目录中的 managed 保存已生效的配置与单元。健康检查覆盖启用的单元、采集器认证数据接口、心跳接口及平台首页。检查失败时恢复升级前的数据和版本。
