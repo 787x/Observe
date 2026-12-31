@@ -24,7 +24,7 @@ if [ -S /var/run/docker.sock ]; then sudo -n /usr/bin/docker ps -a --format 'con
 if command -v iwinfo >/dev/null; then
  for i in $(iwinfo | awk '/ESSID: "/ {print $1}'); do
   ss=$(iwinfo "$i" info | head -1 | sed 's/^[^"]*"//;s/"$//')
-  iwinfo "$i" assoclist | awk -v dev="$i" -v ss="$ss" 'NR==FNR && NF>=4 && $1~/^[0-9]+$/ {ip[tolower($2)]=$3;name[tolower($2)]=$4;next}
+  iwinfo "$i" assoclist | OBS_DEV="$i" OBS_SSID="$ss" awk 'BEGIN{dev=ENVIRON["OBS_DEV"];ss=ENVIRON["OBS_SSID"];gsub(/[[:cntrl:]]/," ",ss);gsub(/[[:cntrl:]]/," ",dev)} NR==FNR && NF>=4 && $1~/^[0-9]+$/ {ip[tolower($2)]=$3;name[tolower($2)]=$4;next}
   $1~/^..:..:..:..:..:..$/{m=tolower($1);sig=$2}
   $1=="RX:"{rx=$2}
   $1=="TX:" && m!=""{print "wifi",dev,m,sig,rx,$2,(ip[m]?ip[m]:"-"),(name[m]?name[m]:"-"),ss;m=""}' /tmp/dhcp.leases -

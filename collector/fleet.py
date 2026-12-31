@@ -1,6 +1,8 @@
-import json,subprocess as sp,threading,uuid,re,os,base64,ipaddress
+import json,subprocess as sp,threading,uuid,re,ipaddress
 from pathlib import Path
 import schedule
+import socket
+import observe_config as cfg_env
 lock=threading.RLock()
 devices={}
 def init(db,hosts,names):
@@ -20,9 +22,33 @@ def save(d):
  with connect() as c:c.execute('insert or replace into devices values(?,?)',(d['id'],json.dumps(d)))
  devices[d['id']]=d
 def target(d):return d['user']+'@'+d['host'] if d['host'] else ''
+def resolve_target(host,port):
+ if '%' in host:raise ValueError('检查主机地址')
+ try:ipaddress.ip_address(host)
+ except ValueError:
+  if len(host)>253 or not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',label) for label in host.split('.')):
+   raise ValueError('检查主机地址')
+ pair=f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+ allowed=pair in cfg_env.env.get('OBSERVE_PRIVATE_SSH_TARGETS','').split(',')
+ allowed=allowed or (port==22 and any(t.partition('@')[2]==host for t in cfg_env.SSH.values()))
+ try:addresses=socket.getaddrinfo(host,port,type=socket.SOCK_STREAM)
+ except OSError as exc:raise ValueError('主机解析失败') from exc
+ if not addresses:raise ValueError('主机解析失败')
+ for row in addresses:
+  addr=ipaddress.ip_address(row[4][0])
+  addr=getattr(addr,'ipv4_mapped',None) or addr
+  if (addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified
+      or addr.is_reserved or (not addr.is_global and not allowed)):
+   raise ValueError('目标地址未获授权')
+ return addresses[0][4][0]
+
+def host_alias(d):
+ return d['host'] if d['port']==22 else '[%s]:%s'%(d['host'],d['port'])
+
 def cmd(d,test=False):
  k=d['id']
- return ['ssh','-F','/dev/null','-nT','-oBatchMode=yes','-oConnectionAttempts=1','-oConnectTimeout=6','-oIdentitiesOnly=yes','-oStrictHostKeyChecking='+('accept-new' if test and not d.get('legacy') else 'yes'),'-oUserKnownHostsFile='+('known_hosts' if d.get('legacy') else k+'.hosts'),'-oGlobalKnownHostsFile=/dev/null','-i',k,'-p',str(d['port']),'-l',d['user'],'--',d['host'],'sh -s']
+ ip=resolve_target(d['host'],d['port'])
+ return ['ssh','-oHostKeyAlias='+host_alias(d),'-F','/dev/null','-nT','-oBatchMode=yes','-oConnectionAttempts=1','-oConnectTimeout=6','-oIdentitiesOnly=yes','-oStrictHostKeyChecking='+('accept-new' if test and not d.get('legacy') else 'yes'),'-oUserKnownHostsFile='+('known_hosts' if d.get('legacy') else k+'.hosts'),'-oGlobalKnownHostsFile=/dev/null','-i',k,'-p',str(d['port']),'-l',d['user'],'--',ip,'sh -s']
 def install(k):
  pub=' '.join(Path(k+'.pub').read_text().split()[:2])
  probe=Path(__file__).with_name('node.sh').read_text()
@@ -70,16 +96,19 @@ def change(x,reader):
    if k!='ecs':
     h=x['host'].strip();u=x['user'].strip();p=int(x['port'])
     if not re.fullmatch(r'[a-zA-Z0-9_][\w.-]{0,62}',u) or not 1<=p<=65535:raise ValueError('检查用户名与端口')
-    try:
-     addr=ipaddress.ip_address(h)
-     if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:raise RuntimeError()
-    except ValueError:
-     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9.-]{0,251}',h):raise ValueError('检查主机地址')
+    resolve_target(h,p)
+    if (d.get('host'),d.get('port'))!=(h,p) and not d.get('legacy'):
+     Path(k+'.hosts').unlink(missing_ok=True)
     if (d.get('host'),d.get('user'),d.get('port'))!=(h,u,p):
      d.update(host=h,user=u,port=p,enabled=False,verified=False)
     if k not in devices:sp.run(['ssh-keygen','-q','-t','ed25519','-N','','-f',k],check=True)
   elif not d:raise ValueError('设备不存在')
   elif op=='install' and not d.get('legacy'):return dict(script=install(k))
+  elif op=='reset_host_key' and not d.get('legacy') and x.get('confirm')==host_alias(d):
+   d.update(verified=False,enabled=False)
+   save(d)
+   Path(k+'.hosts').unlink(missing_ok=True)
+   return dict(ok=True)
   elif op=='test':
    _,sample=reader(k,True)
    if not sample['ok']:raise ValueError('连接或采集失败，请检查地址、端口、主机密钥及脚本授权')
@@ -87,7 +116,7 @@ def change(x,reader):
    known='known_hosts' if d.get('legacy') else k+'.hosts'
    fingerprint=''
    if k!='ecs':
-    host=d['host'] if d['port']==22 else '[%s]:%s'%(d['host'],d['port'])
+    host=host_alias(d)
     keys=sp.check_output(['ssh-keygen','-F',host,'-f',known])
     fingerprint=sp.check_output(['ssh-keygen','-lf','-'],input=keys).decode().strip()
    save(d);return dict(result=sample['kind']+' · '+sample['host'][0]+' · '+str(sample['ms'])+' ms',fingerprint=fingerprint)
