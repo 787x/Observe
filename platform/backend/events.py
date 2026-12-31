@@ -1,3 +1,4 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 """Durable GitHub ingress, inbox and separately retried notification mail."""
 import flask as f,os,sqlite3,time,uuid,re,json,hmac,secrets,threading,security,hashlib
@@ -14,10 +15,10 @@ def rows(stmt,*params):return [dict(x) for x in q(stmt,*params)]
 def close(error):
  if 'events_db' in f.g:f.g.events_db.close()
 def occupied(p):return q('select 1 from subscriptions where p=?',p).fetchone()
-def init(ns):
- global sql,log
- sql,log=ns['sql'],ns['log']
- app=ns['app'];app.teardown_appcontext(close)
+def init(app, _sql, _log):
+ global sql, log
+ sql, log = _sql, _log
+ app.teardown_appcontext(close)
  with app.app_context():
   db().executescript("""
   pragma journal_mode=wal;
@@ -28,6 +29,7 @@ def init(ns):
   create table if not exists mail(id integer primary key,state text,tries integer,due integer);
   create table if not exists audit(t integer,sub text,event integer,action text);
   create index if not exists audit_time on audit(t);
+  create table if not exists pulse_pending(site text primary key,ts integer);
   create table if not exists pulse(site text primary key,received integer,ts integer,ip text);
   """)
  app.add_url_rule('/api/hooks/github/<sub>','github',github,methods=['POST'])
@@ -37,6 +39,7 @@ def init(ns):
   threading.Thread(target=worker,args=(app,),daemon=True).start()
 def audit(sub,event,action):
  q('insert into audit values(?,?,?,?)',int(time.time()),sub,event,action)
+@rollback_on_error(lambda:db())
 def github(sub):
  r=f.request
  s=q('select * from subscriptions where id=?',sub).fetchone()
@@ -64,6 +67,7 @@ def github(sub):
  i=q("insert into deliveries(sub,delivery,topic,created,body,hash,state,tries,due,run) values(?,?,?,?,?,?,'pending',0,?,1)",sub,delivery,event,now,body,digest,now).lastrowid
  audit(sub,i,'已验签并入队');db().commit()
  return dict(id=i),202
+@rollback_on_error(lambda:db())
 def admin():
  req=f.request;x=req.json if req.method=='POST' else {}
  p=x.get('p') if x else req.args.get('p',type=int)
@@ -144,6 +148,9 @@ def tick(now=None):
  q('begin immediate')
  r=q("""select m.*,i.summary,i.event,d.sub,d.delivery from mail m join inbox i on i.id=m.id join deliveries d on d.id=i.event join subscriptions s on s.id=d.sub
  where s.enabled=1 and s.email=1 and m.state in ('pending','retry','sending') and m.due<=? order by m.due limit 1""",now).fetchone()
+ if r and r['state']=='sending':
+  fail('mail',r,now)
+  r=None
  if r:q("update mail set state='sending',due=? where id=?",now+180,r['id'])
  db().commit()
  if r:
@@ -173,8 +180,16 @@ def pulse():
  if not isinstance(x,dict) or x.get('host')!=site or type(x.get('ts'))!=int or abs(x['ts']-now)>120:f.abort(400)
  ip=security.source_ip()
  if not ip:f.abort(400)
- changed=q('insert into pulse values(?,?,?,?) on conflict(site) do update set received=excluded.received,ts=excluded.ts,ip=excluded.ip where excluded.ts>pulse.ts',site,now,x['ts'],ip).rowcount
- if changed and Path('forward-pulse').is_file() and not f.current_app.testing:
+ forward=Path('forward-pulse').is_file()
+ with db():
+  q('begin immediate')
+  changed=q('insert into pulse values(?,?,?,?) on conflict(site) do update set received=excluded.received,ts=excluded.ts,ip=excluded.ip where excluded.ts>pulse.ts',site,now,x['ts'],ip).rowcount
+  if changed:
+   q('delete from pulse_pending where site=?',site)
+   if forward:q('insert into pulse_pending values(?,?)',site,x['ts'])
+  pending=q('select ip from pulse join pulse_pending using(site,ts) where site=? and ts=?',site,x['ts']).fetchone()
+ if pending and forward:
+  ip=pending['ip']
   import requests
   token=json.loads(security.credentials('hb-local'))[site]
   try:
@@ -182,4 +197,5 @@ def pulse():
    result=requests.post(f'http://127.0.0.1:{cfg_env.HEARTBEAT}/hb',headers={'Authorization':'Bearer '+token,'X-Observe-Source':ip,'X-Observe-Proof':proof},json=dict(host=site,ts=x['ts']),timeout=4,allow_redirects=False)
    if result.status_code!=200:f.abort(503)
   except requests.RequestException:f.abort(503)
+  q('delete from pulse_pending where site=? and ts=?',site,x['ts'])
  return dict(ok=True)

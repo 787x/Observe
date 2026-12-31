@@ -1,9 +1,11 @@
+from repository import rollback_on_error
 import security
 import flask as f,time,json,re,extensions,access
 FIELDS={'devices':['id','missing','online','paused','scheduled_off','sample','cpu','ram','disk','temperature','rx','tx'],'links':['id','avg','loss','count','received']}
 FIELDS.update({k:v[0] for k,v in extensions.SOURCES.items()})
-def init(ns):
- globals().update({k:ns[k] for k in ['app','sql','rows','db','digest','data','log']})
+def init(app, _sql, _rows, _db, _digest, _data, _log):
+ global sql, rows, db, digest, data, log
+ sql, rows, db, digest, data, log = _sql, _rows, _db, _digest, _data, _log
  with app.app_context():
   db().executescript("""
   create table if not exists routes(id integer primary key autoincrement,p integer,slug text,version integer,source text,fields text,clients text,rpm integer,active integer,unique(p,slug));
@@ -18,6 +20,7 @@ def init(ns):
  app.add_url_rule('/api/v1/<int:project>/<slug>','query',query,methods=['GET'])
 def catalog():
  return dict(permissions={r[0]:access.settings(r[0]) for r in sql("select id from clients")},fields=FIELDS,routes=rows('select * from routes order by id desc'),calls=rows('select * from calls order by rowid desc limit 60'))
+@rollback_on_error(lambda:db())
 def manage():
  x=f.request.json;op=x.get('op')
  if op=='preview':
@@ -78,6 +81,7 @@ def execute(r,filter_id,cfg=None):
  items=extensions.SOURCES[source][1](snap) if source in extensions.SOURCES else snap[source]
  keys=json.loads(r['fields']);aliases=json.loads(r['options']).get('aliases',{})
  return dict(version=r['version'],items=[{aliases.get(k,k):item.get(k) for k in keys} for item in items if not filter_id or item.get('id')==filter_id])
+@rollback_on_error(lambda:db())
 def reserve(project,route,i,rpm):
  t=int(time.time())
  db().execute('begin immediate')

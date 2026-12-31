@@ -43,6 +43,7 @@ if __name__ == '__main__':
   cfg['grants']['trigger']=[w.cap(s) for s in steps]
   flow=admin('save',name='demo',config=cfg,**flow)
   admin('enable',id=1,enabled=True)
+  event_version=flow['version']
   body=b'{"repository":{"full_name":"test/release"}}'
   hdr={'X-Hub-Signature-256':'sha256='+hmac.digest(sub['secret'].encode(),body,'sha256').hex(),'X-GitHub-Event':'release','X-GitHub-Delivery':str(uuid.uuid4())}
   for code in [202,200]:assert c.post('/api/hooks/github/'+sub['id'],data=body,headers=hdr,content_type='application/json').status_code==code
@@ -79,4 +80,19 @@ if __name__ == '__main__':
    except ValueError:pass
    else:raise AssertionError()
   admin('save',name='no-approval',config=dict(mode='manual',grants={},steps=[dict(kind='deploy',source='result=x',probe=0,expected=0)]),code=400)
+  import runtime
+  with server.app.app_context():
+   for v in (1,2,3):
+    run=dict(id=100+v,flow=10,v=v)
+    runtime.deploy(run,dict(source='result=x',probe=1,expected=1))
+    runtime.settle(run,v!=3)
+   assert tuple(e.q('select active,prior from services where flow=10').fetchone())==(2,1)
+   runtime.revert(10)
+   assert runtime.active(10)['v']==1
+   # Replay has its own inbox row. Two scheduler passes consume it once.
+   e.q('update workflows set enabled=1,version=? where id=1',event_version)
+   count=e.q('select count(*) from runs').fetchone()[0]
+   admin('replay','events',id=sub['id'],event=1)
+   events.tick();w.schedule();w.schedule()
+   assert e.q('select count(*) from runs').fetchone()[0]==count+1
   print('PASS numeric syntax and release gate')

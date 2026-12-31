@@ -16,10 +16,9 @@ DEFAULT_HOME_SHORTCUTS = []
 INITIAL_SERVICES = []
 
 
-def init(ns):
+def init(app, _sql, _rows, _get, _put, _log):
     global sql, rows, get, put, log
-    sql, rows, get, put, log = [ns[k] for k in ('sql', 'rows', 'get', 'put', 'log')]
-    app = ns['app']
+    sql, rows, get, put, log = _sql, _rows, _get, _put, _log
     with app.app_context():
         sql("""
             create table if not exists managed_services(

@@ -1,3 +1,4 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 import passkey
 import ipaddress
@@ -31,9 +32,10 @@ def send_mail(m, msg):
    client.login(m['username'], m['password'])
   client.send_message(msg)
 
-def install(ns):
- globals().update({k: ns[k] for k in ['app', 'db', 'sql', 'log', 'get', 'put', 'password', 'otp', 'rows', 'digest']})
- passkey.init(ns)
+def install(app, _db, _sql, _log, _get, _put, _password, _otp, _rows, _digest):
+ global db, sql, log, get, put, password, otp, rows, digest
+ db, sql, log, get, put, password, otp, rows, digest = _db, _sql, _log, _get, _put, _password, _otp, _rows, _digest
+ passkey.init(app, db, sql, rows, digest)
  with app.app_context():
   db().executescript("""
   create index if not exists auth_event_time on logs(event,t);
@@ -197,6 +199,8 @@ def _issue_session(z, remember=False, existing_tid=None, suffix=''):
   out['trusted'] = secrets.token_urlsafe(36); tid = digest(out['trusted'])
   sql('insert into trusted values(?,?,?,?)', tid, z, ua, now + 86400 * p['days'])
  sql('delete from sessions where until<=?', now)
+ sql('delete from trusted where expires<=?',now)
+ sql("delete from prefs where k glob 'recent*' and not exists(select 1 from sessions where id=substr(prefs.k,7))")
  sql('insert into sessions values(?,?,?,?,?)', digest(key), now + 3600 * p['hours'], z, ua, tid)
  log('管理员登录 · ' + z + suffix); return out
 
@@ -250,6 +254,7 @@ def sensitive():
   if int(get('recent' + f.g.sid) or 0) < time.time() - 300:
    f.abort(428)
 
+@rollback_on_error(lambda:db())
 def manage():
  x = f.request.json; op = x.get('op')
  if op in ('end','forget') and not isinstance(x.get('id'),str):f.abort(400)

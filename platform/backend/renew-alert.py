@@ -4,7 +4,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import observe_config as cfg_env
 import sqlite3,time
-with sqlite3.connect(Path(cfg_env.env.get('OBSERVE_DATA_DIR','/var/lib/observe'))/'metrics.db',timeout=10) as c:
+from contextlib import closing
+with closing(sqlite3.connect(Path(cfg_env.env.get('OBSERVE_DATA_DIR','/var/lib/observe'))/'metrics.db',timeout=10)) as c,c:
  title='Observe HTTPS 证书续签检查失败'
  now=int(time.time())
  if not c.execute('select 1 from events where msg=? and t>?',(title,now-86400)).fetchone():

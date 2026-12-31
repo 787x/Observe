@@ -1,9 +1,8 @@
-import sys,re
+import sys,re,repository
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import observe_config as cfg_env
-import flask as f,sqlite3,os,time,secrets,hashlib,hmac,json,requests,pyotp,io,qrcode
-from pathlib import Path
+import flask as f,sqlite3,os,time,secrets,hashlib,json,requests,pyotp,io,qrcode
 if cfg_env.env.get('OBSERVE_PLATFORM_DATA_DIR'):
  path=Path(cfg_env.env['OBSERVE_PLATFORM_DATA_DIR'])
  path.mkdir(parents=True,exist_ok=True)
@@ -20,8 +19,7 @@ app=f.Flask(__name__,static_folder=str(_dist_dir/'assets'),static_url_path='/ass
 app.request_class=Request
 def db():
  if 'db' not in f.g:
-  f.g.db=sqlite3.connect('platform.db',isolation_level=None)
-  f.g.db.row_factory=sqlite3.Row
+  f.g.db=repository.connect('platform.db')
  return f.g.db
 @app.teardown_appcontext
 def close(err):
@@ -31,6 +29,7 @@ def close(err):
 def sql(q,*args):return db().execute(q,args)
 with app.app_context():
  db().executescript("""
+ pragma journal_mode=wal;
  create table if not exists prefs(k text primary key,v text);
  create table if not exists sessions(id text primary key,until integer);
  create table if not exists logs(t integer,event text);
@@ -53,7 +52,7 @@ def otp(code):
  if pyotp.TOTP(secret).verify(code) and sql("update prefs set v=? where k='last' and cast(v as integer)<?",str(t),t).rowcount:return True
  return sql("delete from prefs where k=?",'recover-'+digest(code)).rowcount==1
 import security
-security.install(globals())
+security.install(app, db, sql, log, get, put, password, otp, rows, digest)
 @app.after_request
 def headers(r):
  r.headers.update({'Cache-Control':'no-store','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; connect-src 'self' http: https:; script-src 'self'; script-src-attr 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
@@ -72,7 +71,7 @@ def check():
  if not sql('select 1 from sessions where id=? and until>? and zone=?',f.g.sid,time.time(),security.zone()).fetchone():f.abort(401)
  security.sensitive()
 @app.get('/')
-def home():return f.send_file(_dist_dir/'index.html')
+def homepage():return f.send_file(_dist_dir/'index.html')
 @app.get('/<filename>')
 def classic_asset(filename):
  if filename not in {'classic.css','theme.js','monitor.js','nacl.js','share.html','share.js'}:f.abort(404)
@@ -107,6 +106,7 @@ def dashboard():
 def status():
  return endpoints.query(f.request.args.get('project',type=int),None)
 @app.post('/api/action')
+@repository.rollback_on_error(db)
 def action():
  x=f.request.json;op=x.get('op');name=str(x.get('name','')).strip();i=x.get('id')
  if op in ('issue','client','revoke','remove','drop'):
@@ -128,10 +128,19 @@ def action():
    log('签发应用密钥 #'+str(int(i)));return dict(secret=token)
   elif op=='revoke':sql('update clients set digest=null where id=?',i)
   elif op=='remove':
+   db().execute('begin immediate')
    sql('delete from grants where client=? and exists(select 1 from clients where id=? and digest is null)',i,i)
    if sql('delete from clients where id=? and digest is null',i).rowcount:
     for table in ['permissions','tokens','signing']:sql('delete from '+table+' where c=?',i)
-    for table in ['roles','buckets']:business.q('delete from '+table+' where c=?',i)
+    business.objects.remove_owner(i)
+    sql('delete from nonces where k like ?',str(i)+':%')
+    for row in rows('select id,grants from instances'):
+     grants=json.loads(row['grants'])
+     if grants.pop(str(i),None) is not None:sql('update instances set grants=?,version=version+1 where id=?',json.dumps(grants),row['id'])
+    for row in rows('select id,clients from routes'):
+     ids=json.loads(row['clients'])
+     if i in ids:sql('update routes set clients=? where id=?',json.dumps([v for v in ids if v!=i]),row['id'])
+   db().commit()
   elif op=='drop':
    if sql('select 1 from instances where p=?',i).fetchone() or business.occupied(i) or events.occupied(i) or execution.occupied(i) or flows.occupied(i):f.abort(409)
    if sql('select 1 from routes where p=?',i).fetchone():f.abort(409)
@@ -158,31 +167,31 @@ def action():
  return dict(ok=True)
 
 import access
-access.init(globals())
+access.init(app, sql, rows, db, digest, log)
 import endpoints
-endpoints.init(globals())
+endpoints.init(app, sql, rows, db, digest, data, log)
 app.after_request(endpoints.audit)
 
 import business
-business.init(globals())
+business.init(app, sql, log)
 
 import events
-events.init(globals())
+events.init(app, sql, log)
 
 import execution
-execution.init(globals())
+execution.init(app, sql, log, digest)
 
 import flows
-flows.init(globals())
+flows.init(app, sql, log)
 
 import mcp_gateway
-mcp_gateway.init(globals())
+mcp_gateway.init(app, sql, rows, db, log)
 
 import home
-home.init(globals())
+home.init(app, sql, rows, get, put, log)
 
 import services
-services.init(globals())
+services.init(app, sql, rows, get, put, log)
 
 import ai_assist
-ai_assist.init(globals())
+ai_assist.init(app, sql, rows, get, put, log, data)

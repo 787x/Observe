@@ -140,18 +140,13 @@ ENV_ALLOWED_KEYS = {
 ENV_JSON_KEYS = ('OBSERVE_SSH_TARGETS', 'OBSERVE_DDNS_RECORDS', 'OBSERVE_LINKS')
 
 _check_lock = threading.Lock()
+_config_lock = threading.Lock()
 _app_ref = None
 
 
-def init(ns):
+def init(app, _sql, _rows, _get, _put, _log, _data):
     global sql, rows, get, put, log, data_fn, _app_ref
-    sql = ns['sql']
-    rows = ns['rows']
-    get = ns['get']
-    put = ns['put']
-    log = ns['log']
-    data_fn = ns['data']
-    app = ns['app']
+    sql, rows, get, put, log, data_fn = _sql, _rows, _get, _put, _log, _data
     _app_ref = app
     app.add_url_rule('/api/ai/config', 'ai_config', config_endpoint, methods=['GET', 'POST'])
     app.add_url_rule('/api/ai/models', 'ai_models', models_endpoint, methods=['POST'])
@@ -534,6 +529,11 @@ def resolve_auth(profile):
 
 
 def config_endpoint():
+    with _config_lock:
+        return _config_endpoint()
+
+
+def _config_endpoint():
     if f.request.method == 'GET':
         return _public_config(_load_raw_config())
     x = f.request.json or {}
@@ -855,7 +855,8 @@ def _send_ai_alert_email(subject, body_text):
         msg.set_content(body_text)
         sec_mod.send_mail(m, msg)
         return True
-    except Exception:
+    except Exception as exc:
+        _app_ref.logger.warning('AI alert email: %s', type(exc).__name__)
         return False
 
 
@@ -872,7 +873,7 @@ def _record_health_result(item, ok, ms, err_msg, now_ts, notify_email=False):
             h['alerted'] = False
             log(f"AI 模型已恢复 · {item['name']} ({ms} ms)")
             if notify_email:
-                _send_ai_alert_email(
+                return (
                     f"[Observe] AI 模型已恢复：{item['name']}",
                     f"模型配置「{item['name']}」（{item['model']}）连接检测已恢复正常，耗时 {ms} ms。\n",
                 )
@@ -884,16 +885,34 @@ def _record_health_result(item, ok, ms, err_msg, now_ts, notify_email=False):
             h['alerted'] = True
             log(f"AI 模型不可用 · {item['name']} · {h['error'][:120]}")
             if notify_email:
-                _send_ai_alert_email(
+                return (
                     f"[Observe] AI 模型不可用告警：{item['name']}",
                     f"模型配置「{item['name']}」（供应商：{item['provider']}，模型：{item['model']}）检测失败。\n"
                     f"失败原因：{h['error']}\n请登录 Observe 偏好设置页面核查 API Key、额度或网络连通性。\n",
                 )
 
 
+def _merge_health(snapshot, ok, ms, error, ts, notify=False):
+    # The network call runs outside this section. Drop stale results after edits or deletion.
+    with _config_lock:
+        current = _load_raw_config()
+        item = _find_config(current, snapshot['id'])
+        if item != snapshot:
+            return current
+        mail = _record_health_result(item, ok, ms, error, ts, notify and current['monitor']['notify_email'])
+        _save_raw_config(current)
+    if mail:
+        _send_ai_alert_email(*mail)
+    return current
+
+
 def run_scheduled_checks(force=False, now_ts=None):
     """Run scheduled (or forced) AI connection checks. Safe to invoke from worker or tests."""
-    with _check_lock:
+    if not _check_lock.acquire(blocking=False):
+        if force and f.has_request_context():
+            f.abort(409)
+        return []
+    try:
         ts = int(time.time() if now_ts is None else now_ts)
         cfg = _load_raw_config()
         mon = cfg['monitor']
@@ -933,14 +952,23 @@ def run_scheduled_checks(force=False, now_ts=None):
         results = []
         notify_email = bool(mon.get('notify_email', False))
         for p in due_targets:
-            ok, ms, err_msg = test_profile_connection(p)
-            _record_health_result(p, ok, ms, err_msg, ts, notify_email=notify_email)
+            try:
+                ok, ms, err_msg = test_profile_connection(p)
+            except Exception as exc:
+                _app_ref.logger.error('AI probe: %s', type(exc).__name__)
+                ok, ms, err_msg = False, 0, '检测失败'
+            _merge_health(p, ok, ms, err_msg, ts, notify_email)
             results.append({'id': p['id'], 'name': p['name'], 'ok': ok, 'ms': ms, 'error': err_msg})
 
         if slot_to_mark:
-            mon['last_slot'] = slot_to_mark
-        _save_raw_config(cfg)
+            with _config_lock:
+                current = _load_raw_config()
+                if current['monitor'] == mon:
+                    current['monitor']['last_slot'] = slot_to_mark
+                    _save_raw_config(current)
         return results
+    finally:
+        _check_lock.release()
 
 
 def _monitor_worker(app):
@@ -949,8 +977,8 @@ def _monitor_worker(app):
         try:
             with app.app_context():
                 run_scheduled_checks(force=False)
-        except Exception:
-            pass
+        except Exception as exc:
+            app.logger.error('AI monitor: %s', type(exc).__name__)
 
 
 def test_endpoint():
@@ -968,8 +996,7 @@ def test_endpoint():
         # Direct test of a saved profile
         ok, ms, err_msg = test_profile_connection(saved)
         ts = int(time.time())
-        _record_health_result(saved, ok, ms, err_msg, ts, notify_email=False)
-        _save_raw_config(cfg)
+        cfg = _merge_health(saved, ok, ms, err_msg, ts)
         return {
             'ok': ok,
             'ms': ms,
@@ -1004,8 +1031,7 @@ def test_endpoint():
         and str(temp['model']).strip() == saved['model']
         and temp['protocol'] == saved['protocol']
     ):
-        _record_health_result(saved, ok, ms, err_msg, ts, notify_email=False)
-        _save_raw_config(cfg)
+        cfg = _merge_health(saved, ok, ms, err_msg, ts)
         return {'ok': ok, 'ms': ms, 'error': err_msg, 'checked_at': ts, 'config': _public_config(cfg)}
 
     return {'ok': ok, 'ms': ms, 'error': err_msg, 'checked_at': ts}

@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import observe_config as cfg_env
 import json,sqlite3,time,os
-from pathlib import Path
+from contextlib import closing
 def aggregate(rows,now):
  result={}
  for hours in (1,6,24,168):
@@ -20,11 +20,11 @@ def aggregate(rows,now):
  return result
 if __name__=='__main__':
  now=int(time.time())
- c=sqlite3.connect((Path(cfg_env.env.get('OBSERVE_DATA_DIR','/var/lib/observe'))/'metrics.db').resolve().as_uri()+'?mode=ro',uri=True)
- out={'time':now,'links':{}}
- for key,(source,_) in cfg_env.LINKS.items():
-  rows=c.execute('select t,json_extract(data,?) from samples where k=? and t>=? order by t',('$.links.'+key,source,now-604800))
-  out['links'][key]=aggregate([(t,*json.loads(x)) for t,x in rows if x],now)
+ with closing(sqlite3.connect((Path(cfg_env.env.get('OBSERVE_DATA_DIR','/var/lib/observe'))/'metrics.db').resolve().as_uri()+'?mode=ro',uri=True)) as c:
+  out={'time':now,'links':{}}
+  for key,(source,_) in cfg_env.LINKS.items():
+   rows=c.execute('select t,json_extract(data,?) from samples where k=? and t>=? order by t',('$.links.'+key,source,now-604800))
+   out['links'][key]=aggregate([(t,*json.loads(x)) for t,x in rows if x],now)
  dest=Path('/run/observe-history/history.json')
  tmp=dest.with_suffix('.tmp')
  tmp.write_text(json.dumps(out))

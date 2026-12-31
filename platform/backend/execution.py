@@ -1,6 +1,7 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 """Read-only task dispatch. Only fixed action names cross the SSH/agent boundary."""
-import flask as f,sqlite3,threading,subprocess,time,secrets,re,os,math,json
+import flask as f,sqlite3,threading,subprocess,time,secrets,re,os,json
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,9 +18,9 @@ def close(err):
 def q(stmt,*args):return db().execute(stmt,args)
 def rows(stmt,*args):return [dict(r) for r in q(stmt,*args)]
 def now():return int(time.time())
-def init(ns):
- global sql,log,digest
- app=ns['app'];sql=ns['sql'];log=ns['log'];digest=ns['digest']
+def init(app, _sql, _log, _digest):
+ global sql, log, digest
+ sql, log, digest = _sql, _log, _digest
  app.teardown_appcontext(close)
  with app.app_context():
   db().executescript("""
@@ -66,6 +67,7 @@ def submit(p,x):
    i=q("insert into jobs(p,batch,node,action,created,updated,state,timeout,retries,parallel,samples,gap) values(?,?,?,?,?,?,'queued',?,?,?,?,?)",p,batch,node,action,now(),now(),x['timeout'],x['retries'],x['parallel'],x['samples'],x['gap']).lastrowid
    record(i,'进入队列');result['jobs'].append(i)
   return result
+@rollback_on_error(lambda:db())
 def admin():
  req=f.request;x=req.json if req.method=='POST' else {}
  p=x.get('p') if x else req.args.get('p',type=int)
@@ -130,6 +132,7 @@ def fail(r,reason):
  state='unknown' if r['action'] not in READ_ONLY else ('retry' if r['attempt']<=r['retries'] else 'failed')
  q('update jobs set updated=?,state=?,due=?,reason=?,lease=null where id=?',now(),state,now()+min(30,3*2**max(0,r['attempt']-1)),reason,r['id'])
  record(r['id'],reason+(' · 等待重试' if state=='retry' else ' · 已停止'))
+@rollback_on_error(lambda:db())
 def schedule():
  q('begin immediate')
  for r in rows("select * from jobs where state='running' and (deadline<=? or (lease is not null and until<=?))",now(),now()):
@@ -163,6 +166,7 @@ def complete(node,lease,values):
  n=q('select count(*) from results where job=?',r['id']).fetchone()[0]
  q('update jobs set state=?,lease=null,updated=?,due=? where id=?','done' if n>=r['samples'] else 'running',now(),now()+r['gap'],r['id'])
  record(r['id'],'已采集 '+str(n)+' / '+str(r['samples']))
+@rollback_on_error(lambda:db())
 def poll():
  h=f.request.headers.get('Authorization','')
  if not h.startswith('Bearer '):f.abort(401)
@@ -199,6 +203,11 @@ def execute(app,node,job):
   finally:
    if proc and proc.poll() is None:proc.kill();proc.wait()
   q('begin immediate');complete(node,job['lease'],values);db().commit()
+def report_failure(future):
+ if not future.cancelled() and (error:=future.exception()):
+  import logging
+  logging.getLogger(__name__).error('execution failed: %s',type(error).__name__)
+
 def worker(app):
  pool=ThreadPoolExecutor(max_workers=4)
  while True:
@@ -207,6 +216,6 @@ def worker(app):
     schedule()
     for node in ['ecs',*SSH]:
      q('begin immediate');job=claim(node);db().commit()
-     if job:pool.submit(execute,app,node,job)
+     if job:pool.submit(execute,app,node,job).add_done_callback(report_failure)
   except Exception:app.logger.exception('execution scheduler')
   time.sleep(.6)

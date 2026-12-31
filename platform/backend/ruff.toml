@@ -1,2 +1,1 @@
 extend = "../../ruff.toml"
-builtins = ["app", "data", "db", "digest", "get", "log", "otp", "password", "put", "rows", "sql"]

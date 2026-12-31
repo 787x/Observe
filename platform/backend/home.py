@@ -2,7 +2,7 @@ import observe_config as cfg_env
 """Homepage aggregation API and persisted multi-view / multi-URL shortcut prefs."""
 import flask as f, json, time, re, subprocess
 from pathlib import Path
-from datetime import datetime, timezone
+import threading,ssl
 import business, events, execution as ex, ai_assist
 
 MODULES = ('banner', 'todo', 'infra', 'platform', 'shortcuts', 'nav', 'activity')
@@ -21,18 +21,21 @@ DEFAULT_PREFS = dict(
  shortcut_target='blank',
 )
 CERT_PATH = Path(cfg_env.env.get('OBSERVE_TLS_CERT_PATH') or '.')
+_cert_lock = threading.Lock()
 _cert_cache = {'t': 0, 'v': None}
 
-def init(ns):
+def init(app, _sql, _rows, _get, _put, _log):
  global sql, rows, get, put, log
- sql, rows, get, put, log = [ns[k] for k in ('sql', 'rows', 'get', 'put', 'log')]
- app = ns['app']
+ sql, rows, get, put, log = _sql, _rows, _get, _put, _log
  app.add_url_rule('/api/home', 'home_api', endpoint, methods=['GET', 'POST'])
  app.add_url_rule('/api/prefs', 'prefs_api', prefs_endpoint, methods=['GET', 'POST'])
 
 def cert_info():
+ with _cert_lock:return _cert_info()
+
+def _cert_info():
  now = time.time()
- if now - _cert_cache['t'] < 600:
+ if now - _cert_cache['t'] < (600 if _cert_cache['v'] else 30):
   return _cert_cache['v']
  _cert_cache['t'] = now
  info = None
@@ -40,8 +43,7 @@ def cert_info():
   if CERT_PATH.is_file():
    raw = subprocess.check_output(['openssl', 'x509', '-enddate', '-noout', '-in', str(CERT_PATH)], timeout=2, text=True).strip()
    if raw.startswith('notAfter='):
-    dt = datetime.strptime(raw[9:], '%b %d %H:%M:%S %Y %Z').replace(tzinfo=timezone.utc)
-    ts = int(dt.timestamp())
+    ts = int(ssl.cert_time_to_seconds(raw[9:]))
     info = dict(not_after=ts, days_left=round((ts - now) / 86400, 1))
  except Exception:
   info = None

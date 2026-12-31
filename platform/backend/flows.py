@@ -1,3 +1,4 @@
+from repository import rollback_on_error
 import observe_config as cfg_env
 """Versioned workflows. Jobs, decisions, checkpoints and outbox share execution.db."""
 import ast,json,operator,math,threading,time,os,re,hashlib,sys
@@ -28,9 +29,9 @@ def calc(text,value,check=False):
  result=visit(tree.body)
  if not math.isfinite(result) or abs(result)>1e25:raise ValueError()
  return result
-def init(ns):
- global sql,log
- sql=ns['sql'];log=ns['log'];app=ns['app']
+def init(app, _sql, _log):
+ global sql, log
+ sql, log = _sql, _log
  with app.app_context():
   db().executescript("""
   create table if not exists workflows(id integer primary key autoincrement,p integer,name text,version integer default 0,enabled integer default 0,due integer default 0,cursor integer default 0,unique(p,name));
@@ -104,6 +105,7 @@ def start(w,actor,source):
  i=q("insert into runs(flow,v,actor,source,created,state) values(?,?,?,?,?,'ready')",w['id'],w['version'],actor,source,now()).lastrowid
  trace(dict(id=i,pc=0),'启动 · '+actor)
  return dict(id=i)
+@rollback_on_error(lambda:db())
 def trigger(p,i):
  client=access.identify()
  if client['p']!=p or f.g.kind not in ('key','hmac'):f.abort(403)
@@ -126,6 +128,7 @@ def finish(r,state,note):
    trace(r,'已回滚测试版本标记');state='rolled_back'
  q('update slots set owner=null where flow=? and owner=?',r['flow'],r['id'])
  q('update runs set state=? where id=?',state,r['id']);trace(r,note)
+@rollback_on_error(lambda:db())
 def admin():
  req=f.request;x=req.json if req.method=='POST' else {}
  p=x.get('p') if req.method=='POST' else req.args.get('p',type=int)
@@ -208,10 +211,10 @@ def schedule():
     if e.code==429:break
    q('update workflows set due=? where id=?',now()+c['minutes']*60,w['id'])
   elif c['mode']=='event':
-   for item in events.rows("""select i.id,d.id delivery from inbox i join deliveries d on d.id=i.event join subscriptions s on s.id=d.sub where s.p=? and s.enabled=1 and d.sub=? and d.topic=? and i.id>? order by i.id limit 10""",w['p'],c['sub'],c['topic'],w['cursor']):
+   for item in events.rows("""select i.id from inbox i join deliveries d on d.id=i.event join subscriptions s on s.id=d.sub where s.p=? and s.enabled=1 and d.sub=? and d.topic=? and i.id>? order by i.id limit 10""",w['p'],c['sub'],c['topic'],w['cursor']):
     if capacity<=0:break
     try:
-     start(w,'trigger','event:'+str(item['delivery']))
+     start(w,'trigger','inbox:'+str(item['id']))
      capacity-=1
     except HTTPException as e:
      if e.code==429:capacity=0;break
@@ -278,5 +281,9 @@ def worker(app):
     try:schedule()
     except Exception:
      db().rollback();app.logger.exception("workflow trigger")
-    for r in rows("select id from runs where state in ('ready','job') order by id limit 100"):advance(r['id'])
+    for r in rows("select id from runs where state in ('ready','job') order by id limit 100"):
+     try:advance(r['id'])
+     except Exception as exc:
+      db().rollback()
+      app.logger.error('workflow %s: %s',r['id'],type(exc).__name__)
   except Exception:app.logger.exception('workflow worker')

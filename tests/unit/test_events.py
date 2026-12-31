@@ -63,4 +63,16 @@ if __name__ == '__main__':
   assert c.post('/api/heartbeat',json=dict(host='home',ts=int(time.time())),headers={'Authorization':'Bearer sample','X-Forwarded-For':'invalid','X-Observe-Gateway':'external'}).status_code==400
   for host,status in [('home',200),('dorm',400)]:
    assert c.post('/api/heartbeat',json=dict(host=host,ts=int(time.time())),headers={'Authorization':'Bearer sample','X-Forwarded-For':'127.0.0.1','X-Observe-Gateway':'external'}).status_code==status
+  from unittest.mock import patch,Mock
+  Path('forward-pulse').touch()
+  Path('hb-local').write_text(json.dumps({'home':'local'}))
+  pulse=dict(host='home',ts=int(time.time())+1)
+  with patch('requests.post',side_effect=[Mock(status_code=503),Mock(status_code=200)]) as forward:
+   for status in (503,200,200):
+    assert c.post('/api/heartbeat',json=pulse,headers={'Authorization':'Bearer sample'}).status_code==status
+   assert forward.call_count==2
+  with server.app.app_context():
+   events.q("update mail set state='sending',tries=4,due=1 where id=1")
+   events.tick()
+   assert tuple(events.q('select state,tries from mail where id=1').fetchone())==('failed',5)
   print('PASS GitHub signature, source, ID, dedup, filter, pause, retry, separate mail, replay, rotation, pulse')
