@@ -149,7 +149,7 @@ export function buildPreviewSpec(scene: string, draft: any): PreviewTableSpec | 
       if (k in sup) {
         rows.push({
           id: `sup:${k}`,
-          defaultChecked: Boolean(sup[k]),
+          defaultChecked: true,
           cells: [
             { text: '静默开关', tone: 'muted' },
             { text: sup[k] ? '开启静默' : '保持告警', tone: sup[k] ? 'ok' : 'muted' },
@@ -427,7 +427,7 @@ export function buildSelectedDraft(scene: string, draft: any, checkedIds: Set<st
     if (!checkedIds.has('clear_active')) clone.clear_active_on_window = false
     if (clone.suppress) {
       for (const k of Object.keys(clone.suppress)) {
-        clone.suppress[k] = checkedIds.has(`sup:${k}`)
+        if (!checkedIds.has(`sup:${k}`)) delete clone.suppress[k]
       }
     }
     return clone
@@ -443,10 +443,17 @@ export function buildSelectedDraft(scene: string, draft: any, checkedIds: Set<st
 
   if (scene === 'workflow') {
     if (clone.config && Array.isArray(clone.config.steps)) {
-      const kept = clone.config.steps.filter((_: any, idx: number) => checkedIds.has(`step:${idx}`))
+      const positions = new Map<number, number>()
+      const kept = clone.config.steps.filter((_: any, idx: number) => {
+        if (!checkedIds.has(`step:${idx}`)) return false
+        positions.set(idx + 1, positions.size + 1)
+        return true
+      })
       kept.forEach((st: any, idx: number) => {
-        if (st.kind === 'condition' && st.otherwise > 0 && !(idx + 2 <= st.otherwise && st.otherwise <= kept.length)) {
-          st.otherwise = -1
+        if (st.kind === 'condition' && st.otherwise > 0) {
+          const target = positions.get(st.otherwise)
+          if (!target || target <= idx + 1) throw Error('请勾选条件分支指向的后续步骤')
+          st.otherwise = target
         }
       })
       clone.config.steps = kept

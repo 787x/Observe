@@ -1,4 +1,5 @@
 <script setup>
+import {safeUrl} from './request'
 const host=window.location.host
 import {ref,computed,onMounted} from 'vue'
 import {RefreshCw,Search,Plus,Play,Square,RotateCw,ExternalLink,Pin,FileText,Pencil,Trash2,Shield,ChevronDown} from 'lucide-vue-next'
@@ -110,7 +111,7 @@ function pickLink(links){
 }
 
 function openUrl(url){
- window.open(url,'_blank','noopener,noreferrer')
+ if(safeUrl(url))window.open(url,'_blank','noopener,noreferrer')
 }
 
 function openBest(it){
@@ -255,16 +256,20 @@ async function openLogs(it){
  await fetchLogs()
 }
 
+let logRequest=0
 async function fetchLogs(){
+ const seq=++logRequest
  if(!logTarget.value)return
  logLoading.value=true
  try{
   const res=await props.api(`services?logs=${encodeURIComponent(logTarget.value.id)}&lines=${logLines.value}`)
+  if(seq!==logRequest)return
   logText.value=res.logs||res.error||'（暂无日志输出）'
  }catch(e){
+  if(seq!==logRequest)return
   logText.value='读取日志失败：'+(e.message||'')
  }finally{
-  logLoading.value=false
+  if(seq===logRequest)logLoading.value=false
  }
 }
 
@@ -369,7 +374,7 @@ onMounted(load)
      </button>
     </div>
     <div v-if="openLinksId===it.id&&it.links?.length>1" class="link-menu">
-     <a v-for="(l,idx) in it.links" :key="idx" :href="l.url" target="_blank" rel="noopener noreferrer">
+     <a v-for="(l,idx) in it.links" :key="idx" :href="safeUrl(l.url)" target="_blank" rel="noopener noreferrer">
       <b>{{l.label||'链接'}}</b> <span class="mono">{{l.url}}</span>
      </a>
     </div>

@@ -65,7 +65,7 @@ function applyAiJob(aiDraft){
 <div v-if="secret"><b>Agent 令牌仅显示一次，保存在节点的专用凭据文件中。</b><pre>{{secret}}</pre><button @click="secret=''">隐藏</button></div></article>
 <template v-if="data">
 <article><section><b>选择执行节点</b><small>全局节点 · 仅管理员可派发</small></section>
-<AiConfigAssist scene="execution_job" :context="{p}" compact apply-label="填入任务参数" @apply="applyAiJob"/>
+<AiConfigAssist :key="p" scene="execution_job" :context="{p}" compact apply-label="填入任务参数" @apply="applyAiJob"/>
 <div class="targets"><label class="target" v-for="n in data.nodes" :class="{chosen:options.nodes.includes(n.id)}">
 <input type="checkbox" v-model="options.nodes" :value="n.id" :disabled="!usable(n)&&!options.nodes.includes(n.id)">
 <div><b>{{n.name}}</b><p>{{labels[n.kind]}} · <span :class="{good:usable(n)&&n.healthy&&status(n)!=='离线'}">{{status(n)}}</span></p><small>{{n.seen?fmt(n.seen):'等待首次回报'}}</small></div></label></div>

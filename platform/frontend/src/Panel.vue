@@ -1,4 +1,5 @@
 <script setup>
+import {recentBars} from './request'
 import {computed,ref} from 'vue'
 import {hostState} from './hostState.js'
 const props=defineProps(['a','id','up'])
@@ -54,7 +55,7 @@ const traffic=computed(()=>{
 })
 const radios=computed(()=>Object.entries(props.a.data).filter(([k,v])=>v.kind==='OpenWrt'||v.wifi?.length))
 const metrics=[['busy','CPU','%'],['ram','内存','%'],['used','磁盘','%'],['hot','温度','°C']]
-const bars=l=>l.history?.[1]||Array(60-l.points.length).fill(null).concat(l.points)
+const bars=l=>recentBars(l.history?.[1]||l.points)
 </script>
 <template>
 <div v-if="id===0" class="fleet">

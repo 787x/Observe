@@ -1,3 +1,4 @@
+import {request} from './request'
 import { ref } from 'vue'
 
 export interface AiProviderMeta {
@@ -86,24 +87,11 @@ export interface AiGenerateResult {
 export const aiConfigCache = ref<AiConfigState | null>(null)
 
 export async function aiRequest<T = any>(path: string, body?: any, retry = true): Promise<T> {
-  const token = sessionStorage.sid || ''
-  const resp = await fetch('/api/ai/' + path, {
+  const resp = await request('ai/' + path, {
     method: body !== undefined ? 'POST' : 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Session': token,
-    },
+    headers: {'Content-Type': 'application/json'},
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
-  if (resp.status === 428 && retry && typeof (window as any).reauth === 'function') {
-    await (window as any).reauth()
-    return aiRequest<T>(path, body, false)
-  }
-  if (resp.status === 401) {
-    sessionStorage.removeItem('sid')
-    location.reload()
-    throw new Error('登录已过期，请重新登录')
-  }
+  }, retry)
   let data: any = null
   try {
     data = await resp.json()

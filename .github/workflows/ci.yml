@@ -36,7 +36,10 @@ jobs:
         run: npm ci
 
       - name: TypeScript & Vue SFC typecheck
-        run: npx --yes -p typescript@5 -p vue-tsc@2 vue-tsc --noEmit
+        run: npm run typecheck
+
+      - name: Frontend regression tests
+        run: npm test
 
       - name: Build production bundle
         run: npm run build

@@ -1,4 +1,5 @@
 <script setup>
+import {safeUrl} from './request'
 import {ref,computed,onMounted,onUnmounted,watch} from 'vue'
 import {Search,RefreshCw,SlidersHorizontal,Plus,CheckCircle2,AlertTriangle,ShieldCheck,Server,Cpu,Database,Bell,GitBranch,Boxes,Compass,Clock,Trash2} from 'lucide-vue-next'
 import HomeShortcuts from './HomeShortcuts.vue'
@@ -201,15 +202,28 @@ const searchResults=computed(()=>{
 function jump(item){
  searchOpen.value=false;query.value=''
  if(item.hash)location.hash=item.hash
- else if(item.url)window.open(item.url,'_blank','noopener,noreferrer')
+ else if(safeUrl(item.url))window.open(item.url,'_blank','noopener,noreferrer')
 }
 
-async function load(init=false){
+let viewsLoaded=false,loadId=0,blurTimer,messageTimer
+function blurSearch(){
+ clearTimeout(blurTimer)
+ blurTimer=setTimeout(()=>searchOpen.value=false,160)
+}
+function focusSearch(){
+ clearTimeout(blurTimer)
+ searchOpen.value=true
+ searchIndex.value=0
+}
+async function load(){
+ const seq=++loadId
  loading.value=true
  try{
   const data=await props.api('home?p='+selectedProject.value)
+  if(seq!==loadId)return
   home.value=data
-  if(init&&data.views){
+  if(!viewsLoaded&&data.views){
+   viewsLoaded=true
    viewState.value={
     active:data.views.default||data.views.active||'standard',
     default:data.views.default||'standard',
@@ -218,24 +232,42 @@ async function load(init=false){
   }
   msg.value=''
  }catch(e){
-  msg.value=e.message
+  if(seq===loadId)msg.value=e.message
  }finally{
-  loading.value=false
+  if(seq===loadId)loading.value=false
  }
 }
 
+const draft=ref(null),saving=ref(false)
+function toggleEdit(){
+ if(saving.value)return
+ draft.value=editing.value?null:JSON.parse(JSON.stringify(currentView.value))
+ editing.value=!editing.value
+}
+async function saveDraft(){
+ const next=JSON.parse(JSON.stringify(viewState.value))
+ next.custom=next.custom.map(v=>v.id===draft.value.id?draft.value:v)
+ if(await saveViews(next))editing.value=false
+}
 async function saveViews(nextState){
+ if(saving.value)return false
+ saving.value=true
  try{
   const res=await props.api('home',{op:'save_views',value:nextState})
+  viewsLoaded=true
   viewState.value=res.views
   msg.value='视图已保存'
-  setTimeout(()=>{if(msg.value==='视图已保存')msg.value=''},2500)
+  clearTimeout(messageTimer)
+  messageTimer=setTimeout(()=>{if(msg.value==='视图已保存')msg.value=''},2500)
+  return true
  }catch(e){
   msg.value=e.message
- }
+  return false
+ }finally{saving.value=false}
 }
 
 function selectView(id){
+ if(saving.value)return
  viewState.value.active=id
  editing.value=false
 }
@@ -255,13 +287,15 @@ async function createCustomView(baseId='standard'){
  const next=JSON.parse(JSON.stringify(viewState.value))
  next.custom.push({id,name:name.trim().slice(0,32),dense:!!base.dense,blocks:JSON.parse(JSON.stringify(base.blocks))})
  next.active=id
- await saveViews(next)
- editing.value=true
+ if(await saveViews(next)){
+  editing.value=false
+  toggleEdit()
+ }
 }
 
 function moveBlock(i,j){
  if(!isCustom.value)return
- const arr=currentView.value.blocks
+ const arr=draft.value.blocks
  if(i>=0&&j>=0&&j<arr.length)arr.splice(j,0,arr.splice(i,1)[0])
  dragIdx.value=-1
 }
@@ -272,8 +306,7 @@ async function deleteCustomView(){
  next.custom=next.custom.filter(v=>v.id!==currentView.value.id)
  if(next.default===currentView.value.id)next.default='standard'
  next.active='standard'
- editing.value=false
- await saveViews(next)
+ if(await saveViews(next))editing.value=false
 }
 
 function onKey(e){
@@ -289,31 +322,34 @@ let timer
 function resetTimer(){
  clearInterval(timer)
  const sec=props.prefs?.refresh_sec??30
- if(sec>0)timer=setInterval(()=>{if(!document.hidden&&!editing.value)load(false)},sec*1000)
+ if(sec>0)timer=setInterval(()=>{if(!document.hidden&&!editing.value)load()},sec*1000)
 }
 onMounted(()=>{
- load(true)
+ load()
  window.addEventListener('keydown',onKey)
  resetTimer()
 })
 onUnmounted(()=>{
+ ++loadId
+ clearTimeout(blurTimer)
+ clearTimeout(messageTimer)
  window.removeEventListener('keydown',onKey)
  clearInterval(timer)
 })
 watch(()=>props.prefs?.refresh_sec,resetTimer)
 watch(()=>props.prefs?.default_project,v=>{if(typeof v==='number'&&v!==selectedProject.value)selectedProject.value=v})
-watch(selectedProject,()=>load(false))
+watch(selectedProject,()=>load())
 </script>
 
 <template>
 <div class="home-shell" :class="{dense:currentView.dense}">
  <div class="home-toolbar">
-  <div class="view-tabs">
+  <div class="view-tabs" :inert="saving">
    <button v-for="v in allViews" :key="v.id" class="tab-pill" :class="{primary:viewState.active===v.id}" @click="selectView(v.id)">
     {{v.name}}<span v-if="viewState.default===v.id" class="dot" title="默认视图">★</span>
    </button>
    <button class="sm" @click="createCustomView(currentView.id)"><Plus :size="13"/> 新建视图</button>
-   <button v-if="isCustom" class="sm" :class="{primary:editing}" @click="editing=!editing"><SlidersHorizontal :size="13"/> {{editing?'完成编辑':'编辑布局'}}</button>
+   <button v-if="isCustom" class="sm" :class="{primary:editing}" @click="toggleEdit()"><SlidersHorizontal :size="13"/> {{editing?'取消编辑':'编辑布局'}}</button>
    <button v-if="viewState.default!==currentView.id" class="sm" @click="setDefaultView">设为默认</button>
   </div>
 
@@ -324,7 +360,7 @@ watch(selectedProject,()=>load(false))
    </select>
    <div class="search-box">
     <Search :size="14" class="s-ico"/>
-    <input ref="searchInput" v-model="query" placeholder="快速跳转（/ 或 Ctrl+K）" @focus="searchOpen=true;searchIndex=0" @keydown.down.prevent="searchIndex=Math.min(searchResults.length-1,searchIndex+1)" @keydown.up.prevent="searchIndex=Math.max(0,searchIndex-1)" @keydown.enter.prevent="searchResults[searchIndex]&&jump(searchResults[searchIndex])" @blur="setTimeout(()=>searchOpen=false,160)">
+    <input ref="searchInput" v-model="query" placeholder="快速跳转（/ 或 Ctrl+K）" @focus="focusSearch()" @keydown.down.prevent="searchIndex=Math.min(searchResults.length-1,searchIndex+1)" @keydown.up.prevent="searchIndex=Math.max(0,searchIndex-1)" @keydown.enter.prevent="searchResults[searchIndex]&&jump(searchResults[searchIndex])" @blur="blurSearch()">
     <div v-if="searchOpen" class="search-drop">
      <div v-if="!searchResults.length" class="search-empty">未找到匹配项</div>
      <div v-for="(item,i) in searchResults" :key="i" class="search-item" :class="{sel:i===searchIndex}" @mousedown.prevent="jump(item)">
@@ -334,28 +370,28 @@ watch(selectedProject,()=>load(false))
      </div>
     </div>
    </div>
-   <button class="sm" :disabled="loading" @click="load(false)"><RefreshCw :size="13"/></button>
+   <button class="sm" :disabled="loading" @click="load()"><RefreshCw :size="13"/></button>
   </div>
  </div>
 
  <p v-if="msg" role="status" class="home-msg">{{msg}}</p>
 
- <article v-if="editing&&isCustom" class="view-editor">
+ <article v-if="editing&&isCustom&&draft" :inert="saving" class="view-editor">
   <section>
-   <label>视图名称<input maxlength="32" v-model="currentView.name"></label>
-   <label><input type="checkbox" v-model="currentView.dense"> 紧凑高密度模式</label>
+   <label>视图名称<input maxlength="32" v-model="draft.name"></label>
+   <label><input type="checkbox" v-model="draft.dense"> 紧凑高密度模式</label>
    <div>
-    <button class="primary" @click="saveViews(viewState);editing=false">保存视图</button>
+    <button class="primary" @click="saveDraft()">保存视图</button>
     <button @click="deleteCustomView"><Trash2 :size="13"/> 删除视图</button>
    </div>
   </section>
   <div class="block-list">
-   <div v-for="(b,i) in currentView.blocks" :key="b.id" class="block-chip" draggable="true" @dragstart="dragIdx=i" @dragover.prevent @drop.prevent="moveBlock(dragIdx,i)">
+   <div v-for="(b,i) in draft.blocks" :key="b.id" class="block-chip" draggable="true" @dragstart="dragIdx=i" @dragover.prevent @drop.prevent="moveBlock(dragIdx,i)">
     <label><input type="checkbox" v-model="b.show"> {{MODULE_META[b.id].name}}</label>
     <div>
      <button class="sm" @click="b.wide=!b.wide">{{b.wide?'整行':'半宽'}}</button>
      <button class="sm" :disabled="i===0" @click="moveBlock(i,i-1)">↑</button>
-     <button class="sm" :disabled="i===currentView.blocks.length-1" @click="moveBlock(i,i+1)">↓</button>
+     <button class="sm" :disabled="i===draft.blocks.length-1" @click="moveBlock(i,i+1)">↓</button>
     </div>
    </div>
   </div>
