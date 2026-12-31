@@ -159,6 +159,7 @@ def test_personal_networks_and_compression(monkeypatch):
     import ai_assist as ai
     import fleet
     monkeypatch.setenv('OBSERVE_SECURITY_PROFILE','personal')
+    monkeypatch.setenv('OBSERVE_AI_NETWORKS','')
     monkeypatch.setenv('OBSERVE_SSH_NETWORKS','192.168.1.0/24')
     dns = Mock(return_value=[(0,0,0,'',('192.168.1.8',9000))])
     monkeypatch.setattr(ai.socket,'getaddrinfo',dns)

@@ -38,7 +38,7 @@ sudo bash deploy/install.sh --upgrade
 | `DOCKER_AUTO=1` | 个人模式默认开启。通过服务管理的自动发现或直接填写准确容器名纳管，无需预先修改白名单。跳过特权、额外能力、设备映射、宿主 PID 或挂载 docker.sock 的容器。此筛选不能替代对容器的信任 |
 | `DOCKER_AUTO=0` 和 `COMPOSE_PROJECTS=blog,web` | 只自动授权所选 Compose 项目的普通容器。原有精确名单继续生效。之前以只读方式保存的条目需在编辑中取消只读 |
 | `LOG_UNITS=ssh.service`、`LOG_CONTAINERS=db` | 单独授予日志读取，填写 systemd 规范名或容器名。日志可能包含敏感数据，不改变启停权限 |
-| `SSH_NETWORKS=192.168.1.0/24`、`AI_NETWORKS=10.2.0.0/16` | 分别限定自动授权网段，支持多个 CIDR。个人模式默认允许 RFC1918 和 IPv6 ULA。设置为空关闭对应网段授权。未指定网段时也可用 `SSH_LAN=0` 或 `AI_LAN=0` 关闭。SSH 精确目标和静态授权继续有效 |
+| `SSH_NETWORKS=192.168.1.0/24`、`AI_NETWORKS=10.2.0.0/16` | 分别限定自动授权网段，支持多个 CIDR。个人模式默认允许 RFC1918 和 IPv6 ULA。空值继承模式默认值。未指定网段时可用 `SSH_LAN=0` 或 `AI_LAN=0` 关闭。SSH 精确目标和静态授权继续有效 |
 | `AI_LOCAL=1` | 个人模式默认开启，允许 localhost、127.0.0.1 和 ::1。设为 0 回到精确 URL 授权 |
 | `AI_REUSE=1` | 个人模式默认开启。编辑已保存模型时，核对新供应商及地址后勾选密钥复用。验证有效期内获取模型、测试、保存共用近期验证 |
 | `AI_PROXY=http://127.0.0.1:3128` | 公网 HTTPS 请求经指定 HTTP(S) 代理按 IP 建立 CONNECT 隧道，按原主机名校验证书。代理地址不含凭据，局域网和本机请求直连 |

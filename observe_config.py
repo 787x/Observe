@@ -67,6 +67,6 @@ def lan_address(address, feature):
     if not any(address in ipaddress.ip_network(net) for net in lan):
         return False
     nets = env.get('OBSERVE_' + feature + '_NETWORKS')
-    if nets is not None:
+    if nets:
         return any(address in ipaddress.ip_network(net) for net in nets.split(',') if net)
     return personal(feature + '_LAN')
